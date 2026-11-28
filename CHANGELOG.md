@@ -1,5 +1,12 @@
 # Änderungen
 
+## v1.1.0 – 2026-11-28
+- Software-Update direkt über die Webseite (Einstellungen → Software-Update) aus dem GitHub-Repo
+- Automatische Suche nach Updates alle 6 Stunden, Hinweis „Update“ in der Kopfzeile
+- Automatische Sicherung vor jedem Update, frühere Versionen per Klick wiederherstellen (die letzten 3)
+- Installation per git clone wird erkannt und dann per git pull aktualisiert
+- Update wird vor dem Einspielen geprüft (Aufbau, Python-Syntax, Profile) – fehlerhafte Updates werden nicht installiert
+
 ## v1.0.0 – 2026-11-28
 - Erste Version
 - Weboberfläche im Netzwerk (Port 8095) im Dashboard-Design

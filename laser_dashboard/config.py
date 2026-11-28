@@ -55,6 +55,7 @@ DEFAULT_CONFIG = {
         "jpeg_quality": 80,
         "calibration": {"img_points": [], "machine_points": [], "valid": False, "image_size": None},
     },
+    "update": {"repo": "Scorch1262/Laser-Dashboard-MK1", "branch": "main", "auto_check": True},
     "calibration_marks": {"power": 30.0, "speed": 1000, "size_mm": 4.0, "inset_mm": 10.0},
 }
 

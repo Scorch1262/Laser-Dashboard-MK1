@@ -103,7 +103,7 @@ function showTab(t) {
   updateCam();
   if (t === "profiles") renderProfiles();
   if (t === "calib") openCalib();
-  if (t === "settings") renderSettings();
+  if (t === "settings") { renderSettings(); loadUpdate(); }
   if (t === "console") renderConsole(true);
 }
 
@@ -597,6 +597,8 @@ async function poll() {
     pill("#pill-state", s.state_text, base === "Idle" ? "ok" : base === "Alarm" || base === "Keine Antwort" ? "bad" : L.connected ? "warn" : "");
     $("#pill-pos").textContent = `X ${s.wpos[0].toFixed(1)}  Y ${s.wpos[1].toFixed(1)}`;
     pill("#pill-cam", st.camera.live ? "Kamera" : "Keine Kamera", st.camera.live ? (st.calibrated ? "ok" : "warn") : "bad");
+    $("#pill-update").classList.toggle("hidden", !st.update_available);
+    $("#pill-update").textContent = "Update v" + (st.update_latest || "");
     $("#btn-connect").textContent = L.connected ? "Trennen" : "Verbinden";
     $("#m-state").textContent = s.state_text;
     $("#m-pos").textContent = `${s.wpos[0].toFixed(2)} / ${s.wpos[1].toFixed(2)}`;
@@ -904,6 +906,10 @@ const SETTINGS = [
     ["laser.frame_speed", "Geschwindigkeit mm/min", "number"],
     ["laser.frame_with_laser", "Rahmen mit schwachem Laserpunkt anzeigen", "check", "Nur mit Schutzhaube/Schutzbrille!"],
     ["laser.frame_power", "Leistung für Rahmen % (max. 5)", "number"]] },
+  { t: "Software-Update", f: [
+    ["update.repo", "GitHub-Repo (Besitzer/Name)", "text"],
+    ["update.branch", "Branch", "text"],
+    ["update.auto_check", "Automatisch nach Updates suchen (alle 6 h)", "check"]] },
   { t: "BirdView-Kamera", f: [
     ["camera.device", "Kamera", "video"],
     ["camera.width", "Breite px", "number"], ["camera.height", "Höhe px", "number"], ["camera.fps", "Bilder pro Sekunde", "number"],
@@ -967,6 +973,67 @@ $("#set-restart").onclick = () => act(async () => {
   toast("Neustart … Seite lädt gleich neu (bei geändertem Port neue Adresse aufrufen)", "warn");
   setTimeout(() => location.reload(), 6000);
 });
+
+// ===================================================================== Software-Update
+let updPoll = null;
+function renderUpdate(u) {
+  $("#upd-cur").textContent = "v" + u.current;
+  $("#upd-latest").innerHTML = u.latest ? (u.available ? `<span style="color:var(--amber)">v${u.latest} – neu</span>` : `v${u.latest}`) : "–";
+  $("#upd-checked").textContent = u.checked ? new Date(u.checked * 1000).toLocaleString("de-DE") : "noch nicht";
+  $("#upd-src").textContent = `${u.repo} @ ${u.branch}`;
+  $("#upd-mode").textContent = u.mode === "git" ? "git pull" : "ZIP-Download";
+  const t = u.task;
+  let status = "";
+  if (u.error) status = `<span style="color:var(--red)">${u.error}</span>`;
+  else if (u.available) status = `<span style="color:var(--amber)">Neue Version v${u.latest} verfügbar.</span>`;
+  else if (u.latest) status = `<span style="color:var(--teal)">✔ Aktuell – keine neuere Version.</span>`;
+  if (t.running) status = `<span style="color:var(--amber)">⏳ ${t.step}</span>`;
+  else if (t.done && t.ok) status = `<span style="color:var(--teal)">✔ ${t.step}</span>`;
+  else if (t.done && !t.ok) status = `<span style="color:var(--red)">Update fehlgeschlagen – siehe Ablauf.</span>`;
+  $("#upd-status").innerHTML = status;
+  $("#upd-install").disabled = !u.available || t.running;
+  $("#upd-check").disabled = t.running;
+  $("#upd-changes").textContent = u.changes || (u.available ? "(keine Beschreibung)" : "–");
+  $("#upd-log").textContent = t.log.length ? t.log.join("\n") : "–";
+  const bk = $("#upd-backups"); bk.innerHTML = "";
+  if (u.backups.length) {
+    bk.append(h("div", { class: "lbl-sm" }, "Gesicherte Versionen"));
+    for (const b of u.backups) bk.append(h("div", { class: "bk-item" }, h("span", { class: "grow" }, b.file.replace(".zip", "")),
+      h("button", { class: "btn sm", disabled: t.running, onclick: () => act(async () => {
+        if (!confirm(`Version aus ${b.file} wiederherstellen?\nDas Programm startet danach neu.`)) return;
+        await api("/api/update/rollback", { file: b.file }); watchUpdate();
+      }) }, "Wiederherstellen")));
+  }
+}
+async function loadUpdate() { try { renderUpdate(await api("/api/update")); } catch (e) { toast(e.message, "err"); } }
+function watchUpdate() {
+  clearInterval(updPoll);
+  let restarting = false, seenDown = false, t0 = Date.now();
+  updPoll = setInterval(async () => {
+    try {
+      const u = await api("/api/update");
+      if (restarting) {
+        if (seenDown || Date.now() - t0 > 8000) { clearInterval(updPoll); toast("Neu gestartet – Seite wird geladen"); setTimeout(() => location.reload(), 800); }
+        return;
+      }
+      renderUpdate(u);
+      if (u.task.done) {
+        if (u.task.ok && u.task.restart) { restarting = true; t0 = Date.now(); $("#upd-status").innerHTML = '<span style="color:var(--amber)">⏳ Programm startet neu …</span>'; }
+        else clearInterval(updPoll);
+        if (u.task.install_sh_changed) toast("install.sh wurde geändert – bitte auf dem Pi „sudo bash install.sh“ ausführen", "warn");
+      }
+    } catch (e) { if (restarting) seenDown = true; }
+  }, 1000);
+}
+$("#upd-check").onclick = () => act(async () => {
+  $("#upd-status").innerHTML = "⏳ Prüfe GitHub …";
+  const j = await api("/api/update/check", {}); renderUpdate(j.info);
+}).then(() => loadUpdate());
+$("#upd-install").onclick = () => act(async () => {
+  if (!confirm("Update jetzt installieren?\nDas Programm startet danach automatisch neu.")) return;
+  await api("/api/update/install", {}); watchUpdate();
+});
+$("#pill-update").onclick = () => showTab("settings");
 
 // ===================================================================== Start
 async function init() {

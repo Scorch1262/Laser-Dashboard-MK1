@@ -15,6 +15,7 @@ from .camera import Camera, list_video_devices
 from .config import (UPLOAD_DIR, Config, Profiles, delete_project, design_to_machine, list_projects,
                      load_project, load_workspace, machine_to_design, save_project, save_workspace)
 from .grbl import GrblController, list_serial_ports
+from .updater import Updater
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = 60 * 1024 * 1024
@@ -76,7 +77,8 @@ def api_state():
     li["head_design"] = list(machine_to_design(w[0], w[1], cfg))
     return jsonify({"version": __version__, "laser": li, "camera": CAMERA.info(),
                     "calibrated": bool(cfg["camera"]["calibration"].get("valid")),
-                    "console_seq": LASER.console_seq, "time": time.time()})
+                    "console_seq": LASER.console_seq, "time": time.time(),
+                    "update_available": UPDATER.is_available(), "update_latest": UPDATER.latest})
 
 
 @app.route("/api/config", methods=["GET", "POST"])
@@ -99,17 +101,54 @@ def api_devices():
     return jsonify({"serial": list_serial_ports(), "video": list_video_devices()})
 
 
+def restart_program(delay=0.8):
+    time.sleep(delay)
+    try:
+        LASER.disconnect()
+        CAMERA.stop()
+    finally:
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+UPDATER = Updater(CFG.get, lambda: restart_program(2.0))
+
+
 @app.route("/api/restart", methods=["POST"])
 def api_restart():
-    def later():
-        time.sleep(0.8)
-        try:
-            LASER.disconnect()
-            CAMERA.stop()
-        finally:
-            os.execv(sys.executable, [sys.executable] + sys.argv)
-    threading.Thread(target=later, daemon=True).start()
+    if LASER.busy():
+        raise ApiError("Während eines Auftrags nicht möglich")
+    threading.Thread(target=restart_program, daemon=True).start()
     return ok(message="Neustart …")
+
+
+# ---------------------------------------------------------------- Software-Update
+@app.route("/api/update")
+def api_update_info():
+    return jsonify(UPDATER.info())
+
+
+@app.route("/api/update/check", methods=["POST"])
+def api_update_check():
+    return ok(info=UPDATER.check())
+
+
+def _update_allowed():
+    if LASER.busy():
+        raise ApiError("Während eines Auftrags kann nicht aktualisiert werden")
+
+
+@app.route("/api/update/install", methods=["POST"])
+def api_update_install():
+    _update_allowed()
+    UPDATER.start("update")
+    return ok()
+
+
+@app.route("/api/update/rollback", methods=["POST"])
+def api_update_rollback():
+    _update_allowed()
+    UPDATER.start("rollback", body().get("file"))
+    return ok()
 
 
 # ---------------------------------------------------------------- Laser
@@ -445,6 +484,7 @@ def main():
     cfg = CFG.get()
     CAMERA.start()
     threading.Thread(target=autoconnect, daemon=True).start()
+    threading.Thread(target=UPDATER.auto_check_loop, daemon=True).start()
     host, port = cfg["web"]["host"], int(cfg["web"]["port"])
     print(f"{APP_NAME} v{__version__} läuft auf http://{host}:{port}", flush=True)
     app.run(host=host, port=port, threaded=True, debug=False, use_reloader=False)

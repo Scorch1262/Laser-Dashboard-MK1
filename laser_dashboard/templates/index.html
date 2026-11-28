@@ -27,6 +27,7 @@
     <span id="pill-state" class="pill">–</span>
     <span id="pill-pos" class="pill plain mono">X – Y –</span>
     <span id="pill-cam" class="pill">Kamera</span>
+    <span id="pill-update" class="pill warn hidden" style="cursor:pointer" title="Zur Software-Aktualisierung">Update</span>
   </div>
 </header>
 <div id="alarm-bar" class="alarm-bar hidden"><span id="alarm-text"></span>
@@ -197,6 +198,32 @@
     <button class="btn" id="set-devices">Geräte neu suchen</button>
     <span class="grow"></span>
     <button class="btn danger" id="set-restart">Programm neu starten</button>
+  </div>
+  <div class="panel" id="update-panel" style="margin-bottom:12px">
+    <div class="panel-h teal"><span class="acc"></span>Software-Update<span class="grow"></span><span class="mono small" id="upd-mode"></span></div>
+    <div class="panel-b upd-grid">
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div class="kv">
+          <span class="k">Installiert</span><span class="v" id="upd-cur">–</span>
+          <span class="k">Auf GitHub</span><span class="v" id="upd-latest">–</span>
+          <span class="k">Geprüft</span><span class="v small" id="upd-checked">–</span>
+          <span class="k">Quelle</span><span class="v small" id="upd-src">–</span>
+        </div>
+        <div id="upd-status" class="small"></div>
+        <div class="row">
+          <button class="btn" id="upd-check">⟳ Nach Updates suchen</button>
+          <button class="btn primary" id="upd-install" disabled>⬇ Update installieren</button>
+        </div>
+        <div class="help">Vor jedem Update wird die laufende Version automatisch gesichert. Einstellungen, eigene Profile, Projekte und Bilder in <span class="mono">data/</span> bleiben erhalten.</div>
+        <div id="upd-backups"></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;min-width:0">
+        <div class="lbl-sm">Neuerungen</div>
+        <pre id="upd-changes" class="upd-pre">–</pre>
+        <div class="lbl-sm">Ablauf</div>
+        <pre id="upd-log" class="upd-pre">–</pre>
+      </div>
+    </div>
   </div>
   <div class="set-grid" id="settings-grid"></div>
 </section>

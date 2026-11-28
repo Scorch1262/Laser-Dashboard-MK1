@@ -6,7 +6,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 
 ![Oberfläche](docs/screenshot.png)
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 
 ## Funktionen
 
@@ -23,6 +23,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 - Projekte speichern und laden, Konsole für GRBL-Befehle
 - Alle Einstellungen über die Webseite (Port, Anschluss, Arbeitsbereich, Kamera, Luftunterstützung …)
 - Autostart per systemd
+- **Software-Update per Klick** direkt aus diesem GitHub-Repo, mit automatischer Sicherung und Wiederherstellung
 
 ## Installation auf dem Raspberry Pi
 
@@ -30,12 +31,12 @@ Voraussetzung: frisch installiertes **Raspberry Pi OS** (Bookworm oder neuer, Li
 
 1. ZIP auf den Pi kopieren (vom PC aus, `<benutzer>` und `<IP-des-Pi>` ersetzen):
    ```bash
-   scp Laser-Dashboard-MK1-v1.0.0.zip <benutzer>@<IP-des-Pi>:~
+   scp Laser-Dashboard-MK1-v1.1.0.zip <benutzer>@<IP-des-Pi>:~
    ```
 2. Auf dem Pi anmelden und entpacken:
    ```bash
    ssh <benutzer>@<IP-des-Pi>
-   unzip Laser-Dashboard-MK1-v1.0.0.zip
+   unzip Laser-Dashboard-MK1-v1.1.0.zip
    cd Laser-Dashboard-MK1
    ```
 3. Installieren:
@@ -64,6 +65,23 @@ Alternativ per Git: `git clone <repo-url> && cd Laser-Dashboard-MK1 && sudo bash
 
 > Die Kalibrierung bezieht sich auf den Nullpunkt der Maschine. Wird der Nullpunkt mit „Nullpunkt hier“ verschoben oder
 > die Kamera bewegt, die Kalibrierung neu durchführen.
+
+## Software-Update
+
+Unter **Einstellungen → Software-Update** prüft das Programm, ob im GitHub-Repo eine neuere Version liegt
+(Vergleich der Datei `VERSION`). Ist eine da, erscheint zusätzlich oben in der Kopfzeile der Hinweis **Update**.
+
+1. **Nach Updates suchen** – zeigt die neue Versionsnummer und die Neuerungen aus `CHANGELOG.md`
+2. **Update installieren** – sichert die laufende Version nach `data/backup/`, lädt das Repo, prüft es und startet neu
+3. Bei Problemen: unter **Gesicherte Versionen** die vorherige Version **wiederherstellen**
+
+- Einstellungen, eigene Profile, Projekte, Bilder (`data/`) und eigene Schriften (`fonts/`) bleiben immer erhalten.
+- Wurde per `git clone` installiert, wird `git pull` verwendet, sonst das Repo als ZIP geladen.
+- Während eines Laserauftrags ist kein Update möglich.
+- Repo und Branch sind in den Einstellungen änderbar (Standard: `Scorch1262/Laser-Dashboard-MK1`, `main`).
+- Ändert ein Update die `install.sh` (z. B. neue Pakete), weist die Seite darauf hin: dann einmal `sudo bash install.sh` ausführen.
+
+**Neue Version veröffentlichen:** Nummer in `VERSION` erhöhen, Abschnitt in `CHANGELOG.md` ergänzen (`## v1.2.0 – Datum`), auf `main` pushen.
 
 ## Profile
 
@@ -100,6 +118,7 @@ Laser-Dashboard-MK1/
 │   ├── render.py                Text/Bild/Form → Rasterbild, Vorschau, Konturen
 │   ├── gcode.py                 G-Code (Gravur, Schnitt, Rahmen, Kalibriermarken, Testraster)
 │   ├── config.py                Einstellungen, Profile, Projekte
+│   ├── updater.py               Software-Update aus dem GitHub-Repo
 │   ├── profiles_builtin.json    Mitgelieferte Materialprofile
 │   ├── templates/index.html
 │   └── static/ (style.css, app.js, favicon.svg)
@@ -119,7 +138,7 @@ Alle Einstellungen stehen menschenlesbar in `data/config.json`.
 | Status | `systemctl status laser-dashboard` |
 | Protokoll live | `journalctl -u laser-dashboard -f` |
 | Neu starten | `sudo systemctl restart laser-dashboard` |
-| Aktualisieren | neue ZIP über den Ordner entpacken, dann `sudo bash update.sh` |
+| Aktualisieren | auf der Webseite unter Einstellungen → Software-Update (oder `sudo bash update.sh`) |
 | Entfernen | `sudo bash uninstall.sh` |
 | Kameras anzeigen | `v4l2-ctl --list-devices` |
 | Steuerungen anzeigen | `ls /dev/serial/by-id/` |
