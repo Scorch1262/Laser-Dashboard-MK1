@@ -1,0 +1,986 @@
+/* Laser-Dashboard-MK1 – Weboberfläche */
+"use strict";
+
+// ===================================================================== Hilfen
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const uid = () => Math.random().toString(36).slice(2, 10);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const r2 = v => Math.round(v * 100) / 100;
+const DEF = { operation: "gravur", power: 50, power_min: 0, speed: 2000, passes: 1, lines_per_mm: 10, dither: "schwellwert", air: false };
+
+async function api(url, data, method) {
+  const o = { method: method || (data !== undefined ? "POST" : "GET"), headers: {} };
+  if (data instanceof FormData) o.body = data;
+  else if (data !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(data); }
+  const r = await fetch(url, o);
+  let j = null;
+  try { j = await r.json(); } catch (e) { /* kein JSON */ }
+  if (!r.ok || (j && j.ok === false)) throw new Error((j && j.error) || ("HTTP " + r.status));
+  return j;
+}
+async function act(fn) { try { return await fn(); } catch (e) { toast(e.message, "err"); } }
+
+function h(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "class") e.className = v;
+    else if (k === "html") e.innerHTML = v;
+    else if (k === "value" || k === "checked" || k === "selected") e[k] = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : document.createTextNode(c));
+  return e;
+}
+
+function toast(msg, kind = "") {
+  const t = h("div", { class: "toast " + kind }, msg);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), kind === "err" ? 7000 : 3500);
+}
+
+function modal(title, body, buttons = []) {
+  $("#modal-title").textContent = title;
+  const b = $("#modal-body"); b.innerHTML = ""; b.append(...[].concat(body));
+  const f = $("#modal-foot"); f.innerHTML = "";
+  for (const btn of buttons) f.append(btn);
+  f.append(h("button", { class: "btn", onclick: closeModal }, "Schließen"));
+  $("#modal").classList.remove("hidden");
+}
+function closeModal() { $("#modal").classList.add("hidden"); }
+$("#modal-x").onclick = closeModal;
+$("#modal").addEventListener("pointerdown", e => { if (e.target.id === "modal") closeModal(); });
+
+function fmtTime(s) {
+  if (!s && s !== 0) return "–";
+  s = Math.round(s);
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  return (hh ? hh + " h " : "") + (hh || mm ? mm + " min " : "") + ss + " s";
+}
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+
+// ===================================================================== Zustand
+const S = {
+  cfg: null, profiles: [], fonts: [], defFont: null, devices: { serial: [], video: [] },
+  ws: { elements: [], default_profile: "pappel-3-gravur" },
+  sel: null, zoom: 4, grid: true, camMode: "live", gotoMode: false, state: null,
+  jogStep: 1, profRev: 0, consoleSeq: 0, consoleLines: [], tab: "work",
+};
+const W = () => S.cfg.laser.work_w_mm;
+const H = () => S.cfg.laser.work_h_mm;
+const byId = id => S.ws.elements.find(e => e.id === id);
+const selEl = () => byId(S.sel);
+
+const saveWs = debounce(() => {
+  const ws = { default_profile: S.ws.default_profile, elements: S.ws.elements.map(cleanEl) };
+  api("/api/workspace", ws).catch(e => toast("Speichern fehlgeschlagen: " + e.message, "err"));
+}, 700);
+
+function cleanEl(el) {
+  const o = {};
+  for (const [k, v] of Object.entries(el)) if (!k.startsWith("_")) o[k] = v;
+  return o;
+}
+
+function resolve(el) {
+  const pid = el.profile || S.ws.default_profile;
+  const p = { ...DEF };
+  const prof = pid && pid !== "eigen" ? S.profiles.find(x => x.id === pid) : null;
+  if (prof) for (const k of Object.keys(DEF)) if (k in prof) p[k] = prof[k];
+  if (pid === "eigen" || el.override) Object.assign(p, el.override || {});
+  if (el.operation) p.operation = el.operation;
+  return { p, name: prof ? prof.name : "Eigene Werte" };
+}
+
+// ===================================================================== Tabs
+$$(".tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+function showTab(t) {
+  S.tab = t;
+  $$(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
+  $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + t));
+  updateCam();
+  if (t === "profiles") renderProfiles();
+  if (t === "calib") openCalib();
+  if (t === "settings") renderSettings();
+  if (t === "console") renderConsole(true);
+}
+
+// ===================================================================== Arbeitsfläche
+const stage = $("#stage"), layer = $("#layer"), camImg = $("#cam");
+const domMap = new Map();
+
+function layoutStage() {
+  stage.style.width = W() * S.zoom + "px";
+  stage.style.height = H() * S.zoom + "px";
+  $("#zoom-val").textContent = Math.round(S.zoom * 25) + " %";
+  drawGrid();
+  renderLayer();
+  updateHead();
+}
+
+function fitZoom() {
+  const wrap = $("#stage-wrap");
+  const aw = wrap.clientWidth - 50, ah = Math.max(300, window.innerHeight - 200);
+  S.zoom = clamp(Math.min(aw / W(), ah / H()), 0.5, 40);
+  layoutStage();
+}
+
+function drawGrid() {
+  const svg = $("#grid"), z = S.zoom;
+  let s = "";
+  if (S.grid) {
+    const step = z < 2 ? 50 : z < 6 ? 10 : 5;
+    for (let x = 0; x <= W() + 0.001; x += step) {
+      const major = Math.abs(x % 50) < 0.001;
+      s += `<line x1="${x * z}" y1="0" x2="${x * z}" y2="${H() * z}" stroke="${major ? "rgba(45,212,191,.35)" : "rgba(45,212,191,.13)"}" stroke-width="1"/>`;
+    }
+    for (let y = 0; y <= H() + 0.001; y += step) {
+      const major = Math.abs(y % 50) < 0.001;
+      s += `<line x1="0" y1="${y * z}" x2="${W() * z}" y2="${y * z}" stroke="${major ? "rgba(45,212,191,.35)" : "rgba(45,212,191,.13)"}" stroke-width="1"/>`;
+    }
+  }
+  const lab = z < 2 ? 50 : z < 5 ? 20 : 10;
+  for (let x = 0; x <= W() + 0.001; x += lab) s += `<text class="ruler-t" x="${x * z}" y="-8" text-anchor="middle">${x}</text>`;
+  for (let y = 0; y <= H() + 0.001; y += lab) s += `<text class="ruler-t" x="-6" y="${y * z + 3}" text-anchor="end">${y}</text>`;
+  svg.innerHTML = s;
+}
+
+function updateCam() {
+  const show = S.tab === "work" && S.camMode !== "off";
+  camImg.classList.toggle("hidden", !show);
+  let want = "";
+  if (show && S.camMode === "live") want = "/camera/birdview.mjpg";
+  if (show && S.camMode === "still") want = camImg.dataset.still || ("/camera/birdview.jpg?t=" + Date.now());
+  if (camImg.dataset.src !== want) {
+    camImg.dataset.src = want;
+    if (want) camImg.src = want; else camImg.removeAttribute("src");
+  }
+}
+$("#cam-mode").onchange = e => { S.camMode = e.target.value; camImg.dataset.still = ""; localStorage.setItem("camMode", S.camMode); updateCam(); };
+$("#cam-refresh").onclick = () => { camImg.dataset.still = "/camera/birdview.jpg?t=" + Date.now(); if (S.camMode === "still") updateCam(); };
+$("#cam-opacity").oninput = e => { camImg.style.opacity = e.target.value; };
+$("#grid-toggle").onclick = e => { S.grid = !S.grid; e.target.classList.toggle("on", S.grid); drawGrid(); };
+$("#goto-toggle").onclick = e => { S.gotoMode = !S.gotoMode; e.target.classList.toggle("on", S.gotoMode); $("#tab-work").classList.toggle("stage-goto", S.gotoMode); };
+$("#zoom-in").onclick = () => { S.zoom = clamp(S.zoom * 1.25, 0.5, 40); layoutStage(); };
+$("#zoom-out").onclick = () => { S.zoom = clamp(S.zoom / 1.25, 0.5, 40); layoutStage(); };
+$("#zoom-fit").onclick = fitZoom;
+
+const ICON = { text: "T", image: "B", shape: "▭" };
+
+function placeEl(el) {
+  let d = domMap.get(el.id);
+  if (!d) {
+    d = h("div", { class: "el", "data-id": el.id }, h("img", { draggable: "false", alt: "" }));
+    layer.append(d); domMap.set(el.id, d);
+  }
+  const z = S.zoom;
+  d.style.left = (el.cx - el.w / 2) * z + "px";
+  d.style.top = (el.cy - el.h / 2) * z + "px";
+  d.style.width = el.w * z + "px";
+  d.style.height = el.h * z + "px";
+  d.style.transform = `rotate(${el.rot || 0}deg)`;
+  const sel = el.id === S.sel;
+  const s = selEl();
+  d.classList.toggle("sel", sel);
+  d.classList.toggle("group-sel", !sel && !!(s && s.group && s.group === el.group));
+  d.classList.toggle("hiddenel", el.visible === false);
+  const dim = d.querySelector(".dim");
+  if (dim) dim.textContent = `${r2(el.w)} × ${r2(el.h)} mm · ${r2(el.rot || 0)}°`;
+  return d;
+}
+
+function renderLayer() {
+  const ids = new Set(S.ws.elements.map(e => e.id));
+  for (const [id, d] of domMap) if (!ids.has(id)) { d.remove(); domMap.delete(id); }
+  S.ws.elements.forEach((el, i) => {
+    const d = placeEl(el);
+    d.style.zIndex = i + 1;
+    d.querySelectorAll(".h,.dim").forEach(x => x.remove());
+    if (el.id === S.sel) {
+      for (const c of ["nw", "ne", "sw", "se", "rot"]) d.append(h("div", { class: "h " + c, "data-h": c }));
+      d.append(h("div", { class: "dim" }, `${r2(el.w)} × ${r2(el.h)} mm · ${r2(el.rot || 0)}°`));
+    }
+    if (!el._purl && !el._loading) requestPreview(el);
+  });
+}
+
+// ----- Vorschaubilder (vom Server, exakt wie gelasert)
+const previewTimers = {};
+function previewKey(el) {
+  const o = cleanEl(el);
+  delete o.cx; delete o.cy; delete o.rot; delete o.name; delete o.visible; delete o.group; delete o.lock_aspect;
+  o.w = r2(o.w); o.h = r2(o.h);
+  return JSON.stringify([o, S.ws.default_profile, S.profRev]);
+}
+function requestPreview(el, delay = 250) {
+  clearTimeout(previewTimers[el.id]);
+  previewTimers[el.id] = setTimeout(async () => {
+    const key = previewKey(el);
+    if (el._pkey === key) return;
+    el._loading = true;
+    try {
+      const r = await fetch("/api/preview", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ element: cleanEl(el), default_profile: S.ws.default_profile }) });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || "Vorschau fehlgeschlagen"); }
+      const url = URL.createObjectURL(await r.blob());
+      if (el._purl) URL.revokeObjectURL(el._purl);
+      el._purl = url; el._pkey = key;
+      const d = domMap.get(el.id);
+      if (d) d.querySelector("img").src = url;
+    } catch (e) { toast(`${el.name}: ${e.message}`, "err"); el._pkey = key; }
+    el._loading = false;
+  }, delay);
+}
+function refreshAllPreviews() { S.ws.elements.forEach(el => requestPreview(el, 50)); }
+
+// ----- Maus/Touch
+let drag = null;
+function toMm(e) {
+  const r = stage.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / S.zoom, y: (e.clientY - r.top) / S.zoom };
+}
+const groupOf = el => el.group ? S.ws.elements.filter(x => x.group === el.group) : [el];
+
+stage.addEventListener("pointerdown", e => {
+  const p = toMm(e);
+  const d = e.target.closest(".el");
+  if (S.gotoMode) {
+    e.preventDefault();
+    act(() => api("/api/laser/goto", { x: p.x, y: p.y }));
+    return;
+  }
+  if (!d) { select(null); return; }
+  e.preventDefault();
+  const el = byId(d.dataset.id);
+  if (!el) return;
+  const hd = e.target.closest(".h");
+  if (S.sel !== el.id) select(el.id);
+  if (hd && hd.dataset.h === "rot") drag = { kind: "rot", el };
+  else if (hd) drag = { kind: "resize", el, w0: el.w, h0: el.h };
+  else drag = { kind: "move", p0: p, items: groupOf(el).map(x => ({ el: x, cx: x.cx, cy: x.cy })) };
+  stage.setPointerCapture(e.pointerId);
+});
+stage.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const p = toMm(e);
+  if (drag.kind === "move") {
+    const dx = p.x - drag.p0.x, dy = p.y - drag.p0.y;
+    for (const it of drag.items) { it.el.cx = r2(it.cx + dx); it.el.cy = r2(it.cy + dy); placeEl(it.el); }
+  } else if (drag.kind === "resize") {
+    const el = drag.el, a = -(el.rot || 0) * Math.PI / 180;
+    const vx = p.x - el.cx, vy = p.y - el.cy;
+    const lx = Math.abs(vx * Math.cos(a) - vy * Math.sin(a)), ly = Math.abs(vx * Math.sin(a) + vy * Math.cos(a));
+    if (el.lock_aspect !== false) {
+      const s = Math.hypot(lx, ly) / Math.hypot(drag.w0 / 2, drag.h0 / 2);
+      el.w = r2(Math.max(0.5, drag.w0 * s)); el.h = r2(Math.max(0.5, drag.h0 * s));
+    } else { el.w = r2(Math.max(0.5, 2 * lx)); el.h = r2(Math.max(0.5, 2 * ly)); }
+    placeEl(el);
+  } else if (drag.kind === "rot") {
+    const el = drag.el;
+    let ang = Math.atan2(p.y - el.cy, p.x - el.cx) * 180 / Math.PI + 90;
+    if (e.shiftKey) ang = Math.round(ang / 15) * 15;
+    else { const n = Math.round(ang / 90) * 90; if (Math.abs(ang - n) < 4) ang = n; }
+    el.rot = r2(((ang % 360) + 360) % 360);
+    placeEl(el);
+  }
+  syncGeomInputs();
+});
+const endDrag = () => {
+  if (!drag) return;
+  if (drag.kind === "resize") requestPreview(drag.el);
+  drag = null; saveWs(); renderList();
+};
+stage.addEventListener("pointerup", endDrag);
+stage.addEventListener("pointercancel", endDrag);
+
+document.addEventListener("keydown", e => {
+  if (S.tab !== "work" || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  const el = selEl();
+  if (!el) return;
+  const st = e.shiftKey ? 5 : 0.5;
+  const mv = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, -st], ArrowDown: [0, st] }[e.key];
+  if (mv) { e.preventDefault(); for (const x of groupOf(el)) { x.cx = r2(x.cx + mv[0]); x.cy = r2(x.cy + mv[1]); placeEl(x); } syncGeomInputs(); saveWs(); }
+  else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); removeEl(el); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateEl(el); }
+});
+
+function select(id) {
+  S.sel = id;
+  renderLayer(); renderList(); renderProps();
+}
+
+// ----- Elemente anlegen
+function addEl(el) {
+  el = { id: uid(), rot: 0, profile: "", operation: "", visible: true, lock_aspect: true, ...el };
+  el.name = el.name || ({ text: "Text", image: "Bild", shape: "Form" }[el.type]) + " " + (S.ws.elements.length + 1);
+  S.ws.elements.push(el);
+  select(el.id); saveWs();
+  return el;
+}
+function removeEl(el) {
+  const items = el.group && confirm("Ganze Gruppe löschen? (Abbrechen = nur dieses Element)") ? groupOf(el) : [el];
+  S.ws.elements = S.ws.elements.filter(x => !items.includes(x));
+  select(null); saveWs();
+}
+function duplicateEl(el) {
+  const c = JSON.parse(JSON.stringify(cleanEl(el)));
+  c.id = uid(); c.cx += 5; c.cy += 5; c.name = el.name + " Kopie"; delete c.group;
+  addEl(c);
+}
+async function fitText(el) {
+  const j = await api("/api/measure", cleanEl(el));
+  if (el.lock_aspect !== false) { el.w = r2(el.h * j.aspect); placeEl(el); syncGeomInputs(); }
+  requestPreview(el); saveWs();
+}
+
+$("#add-text").onclick = () => {
+  const el = addEl({ type: "text", text: "Text", font: S.defFont, align: "center", line_spacing: 1, cx: W() / 2, cy: H() / 2, w: 30, h: 10 });
+  act(() => fitText(el));
+};
+$("#add-rect").onclick = () => addEl({ type: "shape", shape: "rect", filled: false, stroke_mm: 0.5, cx: W() / 2, cy: H() / 2, w: 40, h: 30, lock_aspect: false });
+$("#add-ellipse").onclick = () => addEl({ type: "shape", shape: "ellipse", filled: false, stroke_mm: 0.5, cx: W() / 2, cy: H() / 2, w: 30, h: 30, lock_aspect: true });
+$("#image-file").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  await act(async () => {
+    const fd = new FormData(); fd.append("file", f);
+    toast("Bild wird hochgeladen …");
+    const j = await api("/api/upload", fd);
+    const w = Math.min(60, W() * 0.6), hgt = w / j.aspect;
+    const s = Math.min(1, (H() * 0.8) / hgt);
+    addEl({ type: "image", file: j.file, original: j.original, name: j.original, brightness: 0, contrast: 0, threshold: 128,
+      invert: false, cx: W() / 2, cy: H() / 2, w: r2(w * s), h: r2(hgt * s) });
+  });
+};
+
+// ----- Ebenenliste
+function renderList() {
+  const box = $("#el-list"); box.innerHTML = "";
+  $("#el-count").textContent = S.ws.elements.length ? `(${S.ws.elements.length})` : "";
+  [...S.ws.elements].reverse().forEach(el => {
+    const op = resolve(el).p.operation;
+    box.append(h("div", { class: "el-item" + (el.id === S.sel ? " sel" : ""), onclick: () => select(el.id) },
+      h("span", { class: "ic" }, el.type === "shape" && el.shape === "ellipse" ? "◯" : ICON[el.type]),
+      h("span", { class: "nm" }, el.name),
+      h("span", { class: "op", style: `color:${op === "schnitt" ? "var(--teal)" : "var(--amber)"}` }, op === "schnitt" ? "SCHNITT" : "GRAVUR"),
+      h("button", { class: "eye", title: "Ein-/ausblenden (ausgeblendete werden nicht gelasert)",
+        onclick: ev => { ev.stopPropagation(); el.visible = el.visible === false; placeEl(el); renderList(); saveWs(); } },
+        el.visible === false ? "◌" : "●")));
+  });
+  if (!S.ws.elements.length) box.append(h("div", { class: "muted small", style: "padding:6px" }, "Noch keine Elemente."));
+}
+
+// ----- Eigenschaften
+function lab(text, input, help) { return h("label", { class: "f" }, text, input, help ? h("span", { class: "help" }, help) : null); }
+function numIn(get, set, o = {}) {
+  return h("input", { type: "number", step: o.step || "0.1", min: o.min, max: o.max, value: get(), "data-geo": o.geo,
+    oninput: e => { const v = parseFloat(e.target.value); if (!isNaN(v)) { set(v); o.after && o.after(); } } });
+}
+function selectIn(options, value, onchange) {
+  return h("select", { onchange: e => onchange(e.target.value) },
+    options.map(o => Array.isArray(o) ? h("option", { value: o[0], selected: String(o[0]) === String(value) }, o[1]) : o));
+}
+function profileOptions(value, withSpecial) {
+  const cats = {};
+  for (const p of S.profiles) (cats[p.builtin ? p.kategorie : "Eigene Profile"] ||= []).push(p);
+  const opts = [];
+  if (withSpecial) { opts.push(h("option", { value: "", selected: !value }, "Standard der Arbeitsfläche")); opts.push(h("option", { value: "eigen", selected: value === "eigen" }, "Eigene Werte (nur dieses Element)")); }
+  for (const [c, list] of Object.entries(cats)) opts.push(h("optgroup", { label: c }, list.map(p => h("option", { value: p.id, selected: p.id === value }, p.name))));
+  return opts;
+}
+
+function syncGeomInputs() {
+  const el = selEl(); if (!el) return;
+  for (const inp of $$("#props [data-geo]")) {
+    if (document.activeElement === inp) continue;
+    inp.value = r2(el[inp.dataset.geo] || 0);
+  }
+}
+
+function renderProps() {
+  const box = $("#props"); box.innerHTML = "";
+  const el = selEl();
+  if (!el) { box.append(h("div", { class: "muted small" }, "Element auf der Arbeitsfläche oder in der Liste auswählen. Pfeiltasten verschieben (Umschalt = 5 mm), Entf löscht.")); return; }
+  const changed = (preview = true) => { placeEl(el); if (preview) requestPreview(el); saveWs(); };
+  box.append(lab("Name", h("input", { type: "text", value: el.name, oninput: e => { el.name = e.target.value; saveWs(); renderListSoon(); } })));
+
+  if (el.type === "text") {
+    const refit = debounce(() => act(() => fitText(el)), 300);
+    box.append(h("div", { class: "props-sec" }, "Text"));
+    box.append(h("textarea", { rows: 3, value: el.text, oninput: e => { el.text = e.target.value; refit(); } }));
+    box.append(lab("Schriftart", selectIn(S.fonts.map(f => [f, f]), el.font, v => { el.font = v; refit(); })));
+    box.append(h("div", { class: "grid2" },
+      lab("Ausrichtung", selectIn([["left", "Links"], ["center", "Mitte"], ["right", "Rechts"]], el.align, v => { el.align = v; refit(); })),
+      lab("Zeilenabstand", numIn(() => el.line_spacing || 1, v => { el.line_spacing = clamp(v, 0.5, 3); }, { step: "0.1", after: refit }))));
+  }
+  if (el.type === "image") {
+    box.append(h("div", { class: "props-sec" }, "Bild"));
+    box.append(h("div", { class: "small muted" }, el.original || el.file));
+    const rng = (label, key, min, max) => lab(`${label}: ${el[key] || 0}`, h("input", { type: "range", min, max, value: el[key] || 0,
+      oninput: e => { el[key] = parseInt(e.target.value); e.target.parentElement.firstChild.textContent = `${label}: ${el[key]}`; requestPreview(el, 400); saveWs(); } }));
+    box.append(rng("Helligkeit", "brightness", -100, 100), rng("Kontrast", "contrast", -100, 100));
+    box.append(lab(`Schwellwert: ${el.threshold ?? 128}`, h("input", { type: "range", min: 1, max: 254, value: el.threshold ?? 128,
+      oninput: e => { el.threshold = parseInt(e.target.value); e.target.parentElement.firstChild.textContent = `Schwellwert: ${el.threshold}`; requestPreview(el, 400); saveWs(); } }),
+      "Wirkt bei Rastermodus „Schwellwert“ und beim Schneiden (Konturerkennung)."));
+    box.append(h("div", { class: "row" },
+      h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!el.invert, onchange: e => { el.invert = e.target.checked; changed(); } }), "Invertieren"),
+      h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!el.mirror, onchange: e => { el.mirror = e.target.checked; changed(); } }), "Spiegeln")));
+  }
+  if (el.type === "shape") {
+    box.append(h("div", { class: "props-sec" }, "Form"));
+    box.append(h("div", { class: "grid2" },
+      lab("Form", selectIn([["rect", "Rechteck"], ["ellipse", "Ellipse/Kreis"]], el.shape, v => { el.shape = v; changed(); renderList(); })),
+      lab("Linie mm", numIn(() => el.stroke_mm, v => { el.stroke_mm = clamp(v, 0.1, 20); }, { step: "0.1", after: () => changed() }))));
+    box.append(h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!el.filled, onchange: e => { el.filled = e.target.checked; changed(); } }), "Gefüllt (nur Gravur)"));
+  }
+  if (el.type === "text") box.append(h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!el.mirror, onchange: e => { el.mirror = e.target.checked; changed(); } }), "Spiegeln (z. B. für Stempel)"));
+
+  // Geometrie
+  box.append(h("div", { class: "props-sec" }, "Position & Größe (mm)"));
+  const geoAfter = () => { for (const x of [el]) placeEl(x); saveWs(); };
+  const sizeSet = (key) => v => {
+    v = Math.max(0.5, v);
+    if (el.lock_aspect !== false) { const ratio = el.w / el.h; if (key === "w") { el.w = v; el.h = r2(v / ratio); } else { el.h = v; el.w = r2(v * ratio); } }
+    else el[key] = v;
+    syncGeomInputs();
+  };
+  const moveSet = (key) => v => { const d = v - el[key]; for (const x of groupOf(el)) { x[key] = r2(x[key] + d); placeEl(x); } };
+  box.append(h("div", { class: "grid2" },
+    lab("Mitte X", numIn(() => el.cx, moveSet("cx"), { geo: "cx", after: geoAfter })),
+    lab("Mitte Y", numIn(() => el.cy, moveSet("cy"), { geo: "cy", after: geoAfter })),
+    lab("Breite", numIn(() => el.w, sizeSet("w"), { geo: "w", min: 0.5, after: () => { placeEl(el); requestPreview(el, 500); saveWs(); } })),
+    lab("Höhe", numIn(() => el.h, sizeSet("h"), { geo: "h", min: 0.5, after: () => { placeEl(el); requestPreview(el, 500); saveWs(); } })),
+    lab("Drehung °", numIn(() => el.rot || 0, v => { el.rot = ((v % 360) + 360) % 360; }, { geo: "rot", step: "1", after: geoAfter })),
+    h("div", { style: "display:flex;align-items:flex-end" }, h("label", { class: "chk" },
+      h("input", { type: "checkbox", checked: el.lock_aspect !== false, onchange: e => { el.lock_aspect = e.target.checked; saveWs(); } }), "Seitenverh. sperren"))));
+  box.append(h("div", { class: "row" },
+    h("button", { class: "btn sm", onclick: () => { const d = W() / 2 - el.cx; groupOf(el).forEach(x => { x.cx = r2(x.cx + d); placeEl(x); }); syncGeomInputs(); saveWs(); } }, "⇔ Mittig"),
+    h("button", { class: "btn sm", onclick: () => { const d = H() / 2 - el.cy; groupOf(el).forEach(x => { x.cy = r2(x.cy + d); placeEl(x); }); syncGeomInputs(); saveWs(); } }, "⇕ Mittig"),
+    S.state && S.state.laser.connected ? h("button", { class: "btn sm", title: "Element auf aktuelle Laserkopf-Position setzen",
+      onclick: () => { const [x, y] = S.state.laser.head_design; const dx = x - el.cx, dy = y - el.cy; groupOf(el).forEach(g => { g.cx = r2(g.cx + dx); g.cy = r2(g.cy + dy); placeEl(g); }); syncGeomInputs(); saveWs(); } }, "⌖ Auf Kopf") : null));
+
+  // Laser
+  box.append(h("div", { class: "props-sec" }, "Laser"));
+  box.append(lab("Profil / Material", h("select", {
+    onchange: e => {
+      const v = e.target.value;
+      if (v === "eigen") el.override = { ...resolve(el).p };
+      else delete el.override;
+      el.profile = v; changed(); renderProps(); renderList();
+    } }, profileOptions(el.profile || "", true))));
+  box.append(lab("Vorgang", selectIn([["", "laut Profil"], ["gravur", "Gravur (Fläche/Raster)"], ["schnitt", "Schnitt (Kontur)"]], el.operation || "",
+    v => { el.operation = v; changed(); renderProps(); renderList(); })));
+  const r = resolve(el);
+  if ((el.profile || "") === "eigen") {
+    const o = el.override;
+    const set = (k, v) => { o[k] = v; requestPreview(el, 400); saveWs(); };
+    box.append(h("div", { class: "grid2" },
+      lab("Leistung %", numIn(() => o.power, v => set("power", clamp(v, 0, 100)), { step: "1" })),
+      lab("mm/min", numIn(() => o.speed, v => set("speed", clamp(v, 10, S.cfg.laser.max_speed)), { step: "50" })),
+      lab("Durchgänge", numIn(() => o.passes, v => set("passes", clamp(Math.round(v), 1, 50)), { step: "1" })),
+      lab("Linien/mm", numIn(() => o.lines_per_mm, v => set("lines_per_mm", clamp(v, 1, 25)), { step: "1" }))));
+    box.append(h("div", { class: "grid2" },
+      lab("Rastermodus", selectIn([["schwellwert", "Schwellwert"], ["dithering", "Dithering"], ["graustufen", "Graustufen"]], o.dither, v => set("dither", v))),
+      lab("Min-Leistung %", numIn(() => o.power_min || 0, v => set("power_min", clamp(v, 0, 100)), { step: "1" }))));
+    box.append(h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!o.air, onchange: e => set("air", e.target.checked) }), "Luftunterstützung"));
+  } else {
+    box.append(h("div", { class: "small mono muted" },
+      `${r.p.operation === "schnitt" ? "Schnitt" : "Gravur"} · ${r.p.power} % · ${r.p.speed} mm/min · ${r.p.passes}× · ${r.p.lines_per_mm} L/mm · ${r.p.dither}`));
+  }
+  box.append(h("div", { class: "sep" }));
+  box.append(h("div", { class: "row" },
+    h("button", { class: "btn sm", onclick: () => duplicateEl(el) }, "Duplizieren"),
+    h("button", { class: "btn sm", onclick: () => { const i = S.ws.elements.indexOf(el); S.ws.elements.splice(i, 1); S.ws.elements.push(el); renderLayer(); renderList(); saveWs(); } }, "Nach vorn"),
+    el.group ? h("button", { class: "btn sm", onclick: () => { groupOf(el).forEach(x => delete x.group); renderLayer(); renderProps(); saveWs(); } }, "Gruppe auflösen") : null,
+    h("span", { class: "grow" }),
+    h("button", { class: "btn sm danger", onclick: () => removeEl(el) }, "Löschen")));
+}
+const renderListSoon = debounce(renderList, 300);
+
+// ===================================================================== Maschine
+function renderJogSteps() {
+  const box = $("#jog-steps"); box.innerHTML = "";
+  for (const s of [0.1, 1, 5, 10, 50]) box.append(h("button", { class: "chip" + (S.jogStep === s ? " on" : ""), onclick: () => { S.jogStep = s; renderJogSteps(); } }, s + " mm"));
+}
+$$("[data-jog]").forEach(b => b.onclick = () => {
+  const [sx, sy] = b.dataset.jog.split(",").map(Number);
+  const yDir = S.cfg.laser.origin === "oben_links" ? -1 : 1;
+  act(() => api("/api/laser/jog", { dx: sx * S.jogStep, dy: sy * S.jogStep * yDir, feed: parseFloat($("#jog-feed").value) || S.cfg.laser.jog_speed }));
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-action]");
+  if (!b) return;
+  const a = b.dataset.action;
+  if (a === "set_origin" && !confirm("Aktuelle Kopfposition als Nullpunkt setzen?\nHinweis: Die Kamera-Kalibrierung bezieht sich auf den bisherigen Nullpunkt.")) return;
+  if (a === "laser_mode" && !confirm("Laser-Modus aktivieren ($32=1)? Empfohlen für alle Diodenlaser.")) return;
+  act(async () => { await api("/api/laser/action", { action: a }); });
+});
+$("#btn-connect").onclick = () => act(async () => {
+  if (S.state && S.state.laser.connected) { await api("/api/laser/disconnect", {}); toast("Getrennt"); }
+  else { const j = await api("/api/laser/connect", {}); toast("Verbunden: " + j.port); }
+});
+$("#default-profile").onchange = e => { S.ws.default_profile = e.target.value; saveWs(); refreshAllPreviews(); renderList(); if (S.sel) renderProps(); };
+function wsPayload(name) { return { workspace: { default_profile: S.ws.default_profile, elements: S.ws.elements.map(cleanEl) }, name }; }
+
+function estimateText(st) {
+  return `Geschätzt <b>${fmtTime(st.estimate_s)}</b> · ${st.lines.toLocaleString("de-DE")} Zeilen<br>` +
+    (st.elements.length <= 6
+      ? st.elements.map(e => `• ${e.name}: ${e.profile} (${e.operation}, ${e.info}) ~${fmtTime(e.time_s)}`)
+      : Object.values(st.elements.reduce((a, e) => {
+          const k = e.profile + "|" + e.operation;
+          (a[k] ||= { n: 0, t: 0, profile: e.profile, operation: e.operation }).n++; a[k].t += e.time_s; return a;
+        }, {})).map(g => `• ${g.n}× ${g.profile} (${g.operation}) ~${fmtTime(g.t)}`)).join("<br>");
+}
+$("#btn-estimate").onclick = () => act(async () => {
+  $("#estimate-out").textContent = "Berechne …";
+  const j = await api("/api/job/estimate", wsPayload("Auftrag"));
+  $("#estimate-out").innerHTML = estimateText(j.stats);
+});
+$("#btn-frame").onclick = () => act(async () => { await api("/api/job/frame", wsPayload("Rahmen")); toast("Rahmen wird abgefahren"); });
+$("#btn-gcode-dl").onclick = () => act(async () => {
+  const r = await fetch("/api/job/gcode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(wsPayload("Auftrag")) });
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || "Fehler"); }
+  const a = h("a", { href: URL.createObjectURL(await r.blob()), download: "auftrag.gcode" }); a.click();
+});
+$("#gcode-file").onchange = e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  safetyDialog(`G-Code-Datei „${f.name}“ ausführen`, null, () => act(async () => {
+    const fd = new FormData(); fd.append("file", f);
+    const j = await api("/api/job/upload_gcode", fd); toast(`Gestartet (${j.lines} Zeilen)`);
+  }));
+};
+$("#btn-start").onclick = () => act(async () => {
+  const j = await api("/api/job/estimate", wsPayload("Auftrag"));
+  $("#estimate-out").innerHTML = estimateText(j.stats);
+  safetyDialog("Lasern starten", j.stats, () => act(async () => {
+    const name = $("#job-name").value || "Auftrag";
+    await api("/api/job/start", wsPayload(name)); toast("Auftrag gestartet");
+  }));
+});
+function safetyDialog(title, stats, onStart) {
+  const checks = ["Schutzhaube/Schutzbrille: niemand schaut ungeschützt in den Laser",
+    "Material liegt flach, ist fixiert und der Fokus ist eingestellt",
+    "Ich bleibe während des Laserns in der Nähe (Brandgefahr), Absaugung/Lüftung läuft"];
+  const start = h("button", { class: "btn primary", disabled: true, onclick: () => { closeModal(); onStart(); } }, "▶ Jetzt starten");
+  const boxes = checks.map(c => h("label", { class: "chk" }, h("input", { type: "checkbox", onchange: () => { start.disabled = !boxes.every(b => b.querySelector("input").checked); } }), c));
+  modal(title, [
+    h("div", { class: "safety" }, h("b", {}, "Sicherheit"), ...boxes),
+    stats ? lab("Name des Auftrags", h("input", { type: "text", id: "job-name", value: "Auftrag " + new Date().toLocaleTimeString("de-DE") })) : null,
+    stats ? h("div", { class: "small", html: estimateText(stats) }) : null,
+  ].filter(Boolean), [start]);
+}
+$("#btn-pause").onclick = () => act(() => api("/api/laser/action", { action: "pause" }));
+$("#btn-resume").onclick = () => act(() => api("/api/laser/action", { action: "resume" }));
+$("#btn-stop").onclick = () => act(() => api("/api/laser/action", { action: "stop" }));
+
+function updateHead() {
+  const hd = $("#head"), st = S.state;
+  if (!st || !st.laser.connected) { hd.classList.add("hidden"); return; }
+  const [x, y] = st.laser.head_design;
+  hd.classList.remove("hidden");
+  hd.style.left = x * S.zoom + "px"; hd.style.top = y * S.zoom + "px";
+}
+
+function pill(id, text, cls) { const p = $(id); p.textContent = text; p.className = "pill " + (cls || ""); }
+
+async function poll() {
+  try {
+    const st = await api("/api/state");
+    const prevJob = S.state && S.state.laser.job;
+    S.state = st;
+    const L = st.laser, s = L.status, j = L.job;
+    pill("#pill-conn", L.connected ? "Laser verbunden" : "Laser getrennt", L.connected ? "ok" : "bad");
+    const base = s.state.split(":")[0];
+    pill("#pill-state", s.state_text, base === "Idle" ? "ok" : base === "Alarm" || base === "Keine Antwort" ? "bad" : L.connected ? "warn" : "");
+    $("#pill-pos").textContent = `X ${s.wpos[0].toFixed(1)}  Y ${s.wpos[1].toFixed(1)}`;
+    pill("#pill-cam", st.camera.live ? "Kamera" : "Keine Kamera", st.camera.live ? (st.calibrated ? "ok" : "warn") : "bad");
+    $("#btn-connect").textContent = L.connected ? "Trennen" : "Verbinden";
+    $("#m-state").textContent = s.state_text;
+    $("#m-pos").textContent = `${s.wpos[0].toFixed(2)} / ${s.wpos[1].toFixed(2)}`;
+    $("#m-feed").textContent = `${Math.round(s.feed)} mm/min · S ${Math.round(s.spindle)}`;
+    $("#m-port").textContent = L.port || "–";
+    $("#m-fw").textContent = L.version || "–";
+    $("#lasermode-warn").classList.toggle("hidden", !(L.connected && L.laser_mode === "0"));
+    const alarm = L.alarm || (base === "Alarm" ? "Steuerung im Alarm-Zustand" : "");
+    $("#alarm-bar").classList.toggle("hidden", !alarm);
+    $("#alarm-text").textContent = alarm;
+    $("#calib-hint").classList.toggle("hidden", st.calibrated);
+    // Auftrag
+    const labels = { "keiner": "Kein Auftrag", "läuft": "Läuft", "pausiert": "Pausiert", "fertig": "Fertig", "gestoppt": "Gestoppt", "abgebrochen": "Abgebrochen" };
+    $("#job-state").textContent = (labels[j.state] || j.state) + (j.name ? " · " + j.name : "");
+    $("#job-state").style.color = j.state === "fertig" ? "var(--green)" : j.active ? "var(--amber)" : j.state === "keiner" ? "var(--muted)" : "var(--red)";
+    $("#job-bar").style.width = j.progress + "%";
+    $("#job-pct").textContent = j.total ? j.progress.toFixed(1) + " %" : "";
+    $("#job-elapsed").textContent = j.start ? fmtTime(j.elapsed_s) : "–";
+    $("#job-remaining").textContent = j.active ? fmtTime(j.remaining_s) : "–";
+    $("#job-errors").textContent = j.error_count ? `${j.error_count} Fehlermeldung(en): ${j.errors.slice(-2).join(" | ")}` : (j.state !== "fertig" && j.message && !j.active ? j.message : "");
+    $("#btn-start").disabled = !L.connected || j.active;
+    $("#btn-frame").disabled = !L.connected || j.active;
+    $("#btn-pause").disabled = !j.active || j.paused;
+    $("#btn-resume").disabled = !(j.active && j.paused) && base !== "Hold";
+    $("#btn-stop").disabled = !L.connected;
+    if (prevJob && prevJob.active && !j.active) toast(`Auftrag ${labels[j.state] || j.state}: ${j.message}`, j.state === "fertig" ? "" : "warn");
+    updateHead();
+  } catch (e) {
+    pill("#pill-conn", "Server nicht erreichbar", "bad");
+  }
+  setTimeout(poll, 600);
+}
+
+// ===================================================================== Konsole
+async function pollConsole() {
+  try {
+    const lines = await api("/api/console?since=" + S.consoleSeq);
+    if (lines.length) {
+      S.consoleSeq = lines[lines.length - 1].n;
+      S.consoleLines.push(...lines);
+      if (S.consoleLines.length > 2000) S.consoleLines.splice(0, S.consoleLines.length - 2000);
+      if (S.tab === "console") renderConsole(false, lines);
+    }
+  } catch (e) { /* still */ }
+  setTimeout(pollConsole, 1000);
+}
+function conLine(c) {
+  return h("div", { class: "c-" + c.k }, h("span", { class: "c-t" }, c.t), (c.k === "tx" ? "› " : "") + c.m);
+}
+function renderConsole(full, add) {
+  const out = $("#console-out"), showOk = $("#con-ok").checked;
+  const atBottom = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
+  if (full) { out.innerHTML = ""; add = S.consoleLines; }
+  for (const c of add) if (showOk || !(c.k === "rx" && c.m === "ok")) out.append(conLine(c));
+  if (full || atBottom) out.scrollTop = out.scrollHeight;
+}
+const conSend = () => {
+  const v = $("#con-in").value.trim(); if (!v) return;
+  act(() => api("/api/laser/command", { cmd: v })); $("#con-in").value = "";
+};
+$("#con-send").onclick = conSend;
+$("#con-in").onkeydown = e => { if (e.key === "Enter") conSend(); };
+$$("[data-cmd]").forEach(b => b.onclick = () => act(() => api("/api/laser/command", { cmd: b.dataset.cmd })));
+$("#con-clear").onclick = () => { S.consoleLines = []; renderConsole(true); };
+$("#con-ok").onchange = () => renderConsole(true);
+
+// ===================================================================== Profile
+async function loadProfiles() {
+  S.profiles = await api("/api/profiles");
+  S.profRev++;
+  const sel = $("#default-profile"); sel.innerHTML = "";
+  sel.append(...profileOptions(S.ws.default_profile, false));
+  const cats = [...new Set(S.profiles.map(p => p.builtin ? p.kategorie : "Eigene Profile"))];
+  const pc = $("#prof-cat"), cur = pc.value; pc.innerHTML = "";
+  pc.append(h("option", { value: "" }, "Alle Kategorien"), ...cats.map(c => h("option", { value: c, selected: c === cur }, c)));
+}
+function renderProfiles() {
+  const box = $("#prof-list"); box.innerHTML = "";
+  const q = $("#prof-search").value.toLowerCase(), cat = $("#prof-cat").value, op = $("#prof-op").value;
+  const groups = {};
+  for (const p of S.profiles) {
+    const c = p.builtin ? p.kategorie : "Eigene Profile";
+    if (cat && c !== cat) continue;
+    if (op && p.operation !== op) continue;
+    if (q && !(p.name + " " + p.material + " " + c).toLowerCase().includes(q)) continue;
+    (groups[c] ||= []).push(p);
+  }
+  for (const [c, list] of Object.entries(groups)) {
+    box.append(h("div", { class: "prof-cat" }, c));
+    box.append(h("div", { class: "prof-grid" }, list.map(p => h("div", { class: "panel prof" },
+      h("div", { class: "row" }, h("span", { class: "t grow" }, p.name),
+        h("span", { class: "badge " + (p.operation === "schnitt" ? "teal" : "amber") }, p.operation),
+        p.builtin ? h("span", { class: "badge" }, "Vorlage") : h("span", { class: "badge teal" }, "Eigen"),
+        S.ws.default_profile === p.id ? h("span", { class: "badge amber" }, "Standard") : null),
+      h("div", { class: "small muted" }, [p.material, p.dicke_mm ? p.dicke_mm + " mm" : null].filter(Boolean).join(" · ")),
+      h("div", { class: "vals" },
+        h("div", {}, h("b", {}, p.power + "%"), h("span", {}, "Leistung")),
+        h("div", {}, h("b", {}, p.speed), h("span", {}, "mm/min")),
+        h("div", {}, h("b", {}, p.passes + "×"), h("span", {}, "Durchg.")),
+        h("div", {}, h("b", {}, p.operation === "schnitt" ? "–" : p.lines_per_mm), h("span", {}, "Linien/mm"))),
+      p.hinweis ? h("div", { class: "hint" }, p.hinweis) : null,
+      h("div", { class: "row" },
+        h("button", { class: "btn sm", onclick: () => { S.ws.default_profile = p.id; $("#default-profile").value = p.id; saveWs(); refreshAllPreviews(); renderProfiles(); toast(`Standard-Profil: ${p.name}`); } }, "Als Standard"),
+        h("button", { class: "btn sm", onclick: () => editProfile({ ...p, id: null, name: p.name + " (eigen)" }) }, "Kopieren & anpassen"),
+        p.builtin ? null : h("button", { class: "btn sm", onclick: () => editProfile(p) }, "Bearbeiten"),
+        p.builtin ? null : h("button", { class: "btn sm danger", onclick: () => act(async () => {
+          if (!confirm(`Profil „${p.name}“ löschen?`)) return;
+          await api("/api/profiles/" + encodeURIComponent(p.id), undefined, "DELETE"); await loadProfiles(); renderProfiles();
+        }) }, "Löschen"))))));
+  }
+  if (!Object.keys(groups).length) box.append(h("div", { class: "muted" }, "Keine Profile gefunden."));
+}
+["#prof-search", "#prof-cat", "#prof-op"].forEach(s => $(s).addEventListener("input", renderProfiles));
+$("#prof-new").onclick = () => editProfile({ ...DEF, name: "Neues Profil", material: "", kategorie: "Eigene Profile", hinweis: "" });
+$("#prof-import").onchange = e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  act(async () => { const fd = new FormData(); fd.append("file", f); const j = await api("/api/profiles/import", fd); await loadProfiles(); renderProfiles(); toast(`${j.imported} Profil(e) importiert`); });
+};
+function editProfile(p) {
+  const v = { ...DEF, ...p };
+  const f = {};
+  const txt = (k, label) => lab(label, f[k] = h("input", { type: "text", value: v[k] ?? "" }));
+  const num = (k, label, step = "1") => lab(label, f[k] = h("input", { type: "number", step, value: v[k] ?? "" }));
+  const sel = (k, label, opts) => lab(label, f[k] = h("select", {}, opts.map(o => h("option", { value: o[0], selected: o[0] === v[k] }, o[1]))));
+  const body = [
+    txt("name", "Name"),
+    h("div", { class: "grid2" }, txt("material", "Material"), num("dicke_mm", "Dicke mm", "0.1")),
+    txt("kategorie", "Kategorie"),
+    h("div", { class: "grid2" },
+      sel("operation", "Vorgang", [["gravur", "Gravur (Raster)"], ["schnitt", "Schnitt (Kontur)"]]),
+      sel("dither", "Rastermodus (Bilder)", [["schwellwert", "Schwellwert (S/W)"], ["dithering", "Dithering (Fotos)"], ["graustufen", "Graustufen"]])),
+    h("div", { class: "grid3" }, num("power", "Leistung %"), num("power_min", "Min-Leistung %"), num("speed", "mm/min", "50")),
+    h("div", { class: "grid3" }, num("passes", "Durchgänge"), num("lines_per_mm", "Linien/mm", "0.5"),
+      h("div", { style: "display:flex;align-items:flex-end" }, h("label", { class: "chk" }, f.air = h("input", { type: "checkbox", checked: !!v.air }), "Luft"))),
+    lab("Hinweis", f.hinweis = h("textarea", { rows: 2, value: v.hinweis || "" })),
+    h("div", { class: "help" }, "Min-Leistung gilt nur für Graustufen. Linien/mm bestimmt die Auflösung der Gravur (10 = 0,1 mm Zeilenabstand)."),
+  ];
+  const save = h("button", { class: "btn primary", onclick: () => act(async () => {
+    const out = { id: p.builtin ? null : p.id };
+    for (const [k, el] of Object.entries(f)) out[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? (el.value === "" ? null : parseFloat(el.value)) : el.value;
+    const j = await api("/api/profiles", out);
+    await loadProfiles(); renderProfiles(); closeModal(); refreshAllPreviews();
+    toast(`Profil „${j.profile.name}“ gespeichert`);
+  }) }, "Speichern");
+  modal(p.id && !p.builtin ? "Profil bearbeiten" : "Neues Profil", body, [save]);
+}
+
+// ===================================================================== Testraster
+$("#add-grid").onclick = () => {
+  const f = {};
+  const t = (k, label, val) => lab(label, f[k] = h("input", { type: "text", value: val }));
+  const n = (k, label, val, step = "1") => lab(label, f[k] = h("input", { type: "number", step, value: val }));
+  f.operation = h("select", {}, h("option", { value: "gravur" }, "Gravur"), h("option", { value: "schnitt" }, "Schnitt"));
+  modal("Material-Testraster", [
+    h("div", { class: "small muted" }, "Erzeugt kleine Felder mit verschiedenen Leistungen (Spalten) und Geschwindigkeiten (Zeilen). Danach auf der Kamera positionieren und lasern. Das beste Feld als eigenes Profil speichern."),
+    lab("Vorgang", f.operation),
+    t("powers", "Leistungen % (Komma-getrennt)", "20, 40, 60, 80, 100"),
+    t("speeds", "Geschwindigkeiten mm/min (Komma-getrennt)", "500, 1000, 2000, 3000, 4000"),
+    h("div", { class: "grid3" }, n("cell_mm", "Feld mm", 5, "0.5"), n("gap_mm", "Abstand mm", 2, "0.5"), n("lines_per_mm", "Linien/mm", 10)),
+    h("div", { class: "grid3" }, n("passes", "Durchgänge", 1), n("label_power", "Schrift %", 40), n("label_speed", "Schrift mm/min", 2000, "100")),
+  ], [h("button", { class: "btn primary", onclick: () => act(async () => {
+    const list = s => s.split(/[,; ]+/).map(Number).filter(x => !isNaN(x) && x > 0);
+    const p = { operation: f.operation.value, powers: list(f.powers.value), speeds: list(f.speeds.value) };
+    for (const k of ["cell_mm", "gap_mm", "lines_per_mm", "passes", "label_power", "label_speed"]) p[k] = parseFloat(f[k].value);
+    p.x = 5; p.y = 5;
+    const j = await api("/api/testgrid", p);
+    j.elements.forEach(el => S.ws.elements.push({ id: uid(), visible: true, lock_aspect: true, operation: "", ...el }));
+    closeModal(); select(S.ws.elements[S.ws.elements.length - 1].id); saveWs();
+    toast("Testraster angelegt – als Gruppe verschiebbar");
+  }) }, "Auf Arbeitsfläche legen")]);
+};
+
+// ===================================================================== Projekte
+$("#btn-projects").onclick = async () => {
+  const list = await api("/api/projects");
+  const name = h("input", { type: "text", placeholder: "Projektname" });
+  const items = list.map(p => h("div", { class: "proj-item" }, h("span", { class: "grow" }, p.name), h("span", { class: "small muted" }, p.geaendert),
+    h("button", { class: "btn sm", onclick: () => act(async () => {
+      const ws = await api("/api/projects/" + encodeURIComponent(p.name));
+      S.ws = { default_profile: ws.default_profile || S.ws.default_profile, elements: ws.elements || [] };
+      $("#default-profile").value = S.ws.default_profile;
+      domMap.forEach(d => d.remove()); domMap.clear();
+      select(null); saveWs(); closeModal(); toast(`Projekt „${p.name}“ geladen`);
+    }) }, "Laden"),
+    h("button", { class: "btn sm danger", onclick: () => act(async () => { if (confirm("Löschen?")) { await api("/api/projects/" + encodeURIComponent(p.name), undefined, "DELETE"); closeModal(); $("#btn-projects").click(); } }) }, "×")));
+  modal("Projekte", [
+    h("div", { class: "row" }, name, h("button", { class: "btn primary", onclick: () => act(async () => {
+      if (!name.value.trim()) throw new Error("Bitte Namen eingeben");
+      await api("/api/projects/" + encodeURIComponent(name.value.trim()), { default_profile: S.ws.default_profile, elements: S.ws.elements.map(cleanEl) });
+      toast("Projekt gespeichert"); closeModal();
+    }) }, "Speichern")),
+    h("div", {}, items.length ? items : h("div", { class: "muted small" }, "Noch keine Projekte gespeichert.")),
+  ], [h("button", { class: "btn danger", onclick: () => { if (confirm("Alle Elemente von der Arbeitsfläche entfernen?")) { S.ws.elements = []; select(null); saveWs(); closeModal(); } } }, "Arbeitsfläche leeren")]);
+};
+
+// ===================================================================== Kalibrierung
+const CAL = { pts: [null, null, null, null], mpts: [], view: "raw" };
+async function openCalib() {
+  const c = S.cfg.camera, m = S.cfg.calibration_marks;
+  $("#cam-rotate").value = String(c.rotate); $("#cam-fliph").checked = !!c.flip_h; $("#cam-flipv").checked = !!c.flip_v;
+  $("#mk-power").value = m.power; $("#mk-speed").value = m.speed; $("#mk-inset").value = m.inset_mm; $("#mk-size").value = m.size_mm;
+  const j = await api("/api/calibration/marks", { dry: true });
+  if (c.calibration.valid && c.calibration.img_points.length === 4) { CAL.pts = c.calibration.img_points.map(p => [...p]); CAL.mpts = c.calibration.machine_points.map(p => [...p]); }
+  else { CAL.mpts = j.points; }
+  calView("raw");
+  renderCalTable();
+  $("#cal-status").innerHTML = c.calibration.valid ? '<span style="color:var(--teal)">✔ Kalibrierung aktiv</span>' : '<span style="color:var(--amber)">Noch nicht kalibriert</span>';
+}
+function calView(v) {
+  CAL.view = v;
+  $("#cal-view-raw").classList.toggle("on", v === "raw"); $("#cal-view-bird").classList.toggle("on", v === "bird");
+  $("#calib-view-title").textContent = v === "raw" ? "Kamerabild (Rohbild) – Marken hier anklicken" : "Entzerrte Draufsicht (Kontrolle)";
+  $("#calib-img").src = (v === "raw" ? "/camera/raw.jpg?t=" : "/camera/birdview.jpg?t=") + Date.now();
+}
+$("#cal-view-raw").onclick = () => calView("raw");
+$("#cal-view-bird").onclick = () => calView("bird");
+$("#cal-refresh").onclick = () => calView(CAL.view);
+$("#calib-img").onload = drawCalPts;
+function posLabel(mx, my) {
+  const dx = mx, dy = S.cfg.laser.origin === "oben_links" ? my : H() - my;
+  return (dy < H() / 2 ? "oben " : "unten ") + (dx < W() / 2 ? "links" : "rechts");
+}
+function renderCalTable() {
+  const tb = $("#pt-body"); tb.innerHTML = "";
+  const next = CAL.pts.findIndex(p => !p);
+  CAL.mpts.forEach((m, i) => tb.append(h("tr", { class: i === next ? "next" : "" },
+    h("td", {}, "P" + (i + 1)), h("td", { class: "small" }, posLabel(m[0], m[1])),
+    h("td", {}, h("input", { type: "number", step: "0.1", value: m[0], oninput: e => { m[0] = parseFloat(e.target.value); } })),
+    h("td", {}, h("input", { type: "number", step: "0.1", value: m[1], oninput: e => { m[1] = parseFloat(e.target.value); } })),
+    h("td", { class: "small" }, CAL.pts[i] ? `${Math.round(CAL.pts[i][0])}, ${Math.round(CAL.pts[i][1])}` : (i === next ? "← klicken" : "–")))));
+  drawCalPts();
+}
+function drawCalPts() {
+  const wrap = $("#calib-wrap"), img = $("#calib-img");
+  $$(".cpt", wrap).forEach(x => x.remove());
+  if (CAL.view !== "raw" || !img.naturalWidth) return;
+  CAL.pts.forEach((p, i) => {
+    if (!p) return;
+    wrap.append(h("div", { class: "cpt", style: `left:${p[0] / img.naturalWidth * img.clientWidth}px;top:${p[1] / img.naturalHeight * img.clientHeight}px` }, h("span", {}, "P" + (i + 1))));
+  });
+}
+window.addEventListener("resize", drawCalPts);
+$("#calib-img").addEventListener("click", e => {
+  if (CAL.view !== "raw") { toast("Zum Anklicken auf „Rohbild“ umschalten", "warn"); return; }
+  const img = e.currentTarget, r = img.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * img.naturalWidth, y = (e.clientY - r.top) / r.height * img.naturalHeight;
+  let i = CAL.pts.findIndex(p => !p);
+  if (i < 0) { toast("Alle 4 Punkte gesetzt – „Punkte zurücksetzen“ zum Neubeginn", "warn"); return; }
+  CAL.pts[i] = [r2(x), r2(y)];
+  renderCalTable();
+});
+$("#cal-reset").onclick = () => { CAL.pts = [null, null, null, null]; renderCalTable(); };
+$("#cal-save").onclick = () => act(async () => {
+  if (CAL.pts.some(p => !p)) throw new Error("Bitte zuerst alle 4 Marken im Rohbild anklicken");
+  await api("/api/calibration", { img_points: CAL.pts, machine_points: CAL.mpts });
+  S.cfg = await api("/api/config");
+  toast("Kalibrierung gespeichert"); calView("bird");
+  $("#cal-status").innerHTML = '<span style="color:var(--teal)">✔ Kalibrierung aktiv – Kontrolle: Die Kreuze müssen in der Draufsicht an den Tabellenpositionen liegen.</span>';
+});
+$("#cal-delete").onclick = () => act(async () => {
+  if (!confirm("Kalibrierung löschen?")) return;
+  await api("/api/calibration", undefined, "DELETE"); S.cfg = await api("/api/config"); CAL.pts = [null, null, null, null]; renderCalTable(); openCalib();
+});
+$("#mk-burn").onclick = () => act(async () => {
+  const p = { power: parseFloat($("#mk-power").value), speed: parseFloat($("#mk-speed").value), inset_mm: parseFloat($("#mk-inset").value), size_mm: parseFloat($("#mk-size").value) };
+  safetyDialog("Kalibriermarken lasern", null, () => act(async () => {
+    const j = await api("/api/calibration/marks", p);
+    CAL.mpts = j.points; CAL.pts = [null, null, null, null]; renderCalTable();
+    S.cfg = await api("/api/config");
+    toast("Marken werden gelasert – danach Bild aktualisieren und anklicken");
+  }));
+});
+async function saveCamOrient() {
+  await act(async () => {
+    S.cfg = (await api("/api/config", { camera: { rotate: parseInt($("#cam-rotate").value), flip_h: $("#cam-fliph").checked, flip_v: $("#cam-flipv").checked } })).config;
+    CAL.pts = [null, null, null, null]; renderCalTable();
+    setTimeout(() => calView("raw"), 600);
+    toast("Ausrichtung gespeichert – Kalibrierpunkte bitte neu setzen", "warn");
+  });
+}
+["#cam-rotate", "#cam-fliph", "#cam-flipv"].forEach(s => $(s).onchange = saveCamOrient);
+
+// ===================================================================== Einstellungen
+const SETTINGS = [
+  { t: "Webserver", f: [
+    ["web.port", "Port", "number", "Diese Webseite ist unter http://<IP-des-Pi>:<Port> erreichbar. Änderung wird nach Neustart aktiv."],
+    ["web.host", "Adresse", "text", "0.0.0.0 = im ganzen Netzwerk erreichbar, 127.0.0.1 = nur lokal"]] },
+  { t: "Laser – Verbindung", f: [
+    ["laser.serial_port", "Serieller Anschluss (Steuerung)", "serial", "„Automatisch“ nimmt das erste USB-Seriell-Gerät."],
+    ["laser.baudrate", "Baudrate", ["9600", "57600", "115200", "230400", "250000", "460800", "921600"]],
+    ["laser.auto_connect", "Beim Programmstart automatisch verbinden", "check"],
+    ["laser.status_interval_ms", "Statusabfrage alle … ms", "number"]] },
+  { t: "Laser – Arbeitsbereich", f: [
+    ["laser.work_w_mm", "Breite X mm", "number"], ["laser.work_h_mm", "Höhe Y mm", "number"],
+    ["laser.origin", "Lage des Nullpunkts", [["unten_links", "Vorne links (Y zeigt nach hinten)"], ["oben_links", "Hinten links (Y zeigt nach vorne)"]], "Wo steht der Kopf bei X0 Y0? Mit Verfahren-Pfeilen prüfen."],
+    ["laser.max_speed", "Max. Geschwindigkeit mm/min", "number"], ["laser.travel_speed", "Leerfahrt mm/min", "number"],
+    ["laser.jog_speed", "Verfahrgeschwindigkeit mm/min", "number"], ["laser.overscan_mm", "Überlauf beim Gravieren mm", "number", "Kopf fährt über den Rand hinaus, damit die Kanten gleichmäßig werden."],
+    ["laser.return_to_origin", "Nach dem Auftrag zum Nullpunkt fahren", "check"]] },
+  { t: "Laser – Leistung & Luft", f: [
+    ["laser.s_max_auto", "Max. S-Wert automatisch aus der Steuerung ($30) lesen", "check"],
+    ["laser.s_max", "Max. S-Wert (manuell)", "number", "Entspricht 100 % Leistung. Meist 1000."],
+    ["laser.air_assist", "Luftunterstützung schalten (laut Profil)", "check"],
+    ["laser.air_on", "Befehl Luft an", "text"], ["laser.air_off", "Befehl Luft aus", "text"]] },
+  { t: "Rahmen", f: [
+    ["laser.frame_speed", "Geschwindigkeit mm/min", "number"],
+    ["laser.frame_with_laser", "Rahmen mit schwachem Laserpunkt anzeigen", "check", "Nur mit Schutzhaube/Schutzbrille!"],
+    ["laser.frame_power", "Leistung für Rahmen % (max. 5)", "number"]] },
+  { t: "BirdView-Kamera", f: [
+    ["camera.device", "Kamera", "video"],
+    ["camera.width", "Breite px", "number"], ["camera.height", "Höhe px", "number"], ["camera.fps", "Bilder pro Sekunde", "number"],
+    ["camera.birdview_px_per_mm", "Auflösung Draufsicht px/mm", "number", "Höher = schärfer, aber mehr Rechenlast für den Pi (3–8)."],
+    ["camera.jpeg_quality", "JPEG-Qualität", "number"]] },
+];
+const getPath = (o, p) => p.split(".").reduce((a, k) => a && a[k], o);
+function setPath(o, p, v) { const ks = p.split("."); let a = o; ks.slice(0, -1).forEach(k => a = a[k] ||= {}); a[ks[ks.length - 1]] = v; }
+function renderSettings() {
+  const g = $("#settings-grid"); g.innerHTML = "";
+  for (const sec of SETTINGS) {
+    const body = h("div", { class: "set-body" });
+    for (const [path, label, type, help] of sec.f) {
+      const val = getPath(S.cfg, path);
+      let inp;
+      if (type === "check") { body.append(h("label", { class: "chk" }, inp = h("input", { type: "checkbox", checked: !!val, "data-path": path, "data-type": "check" }), label)); if (help) body.append(h("div", { class: "help" }, help)); continue; }
+      if (type === "serial" || type === "video") {
+        const list = type === "serial" ? S.devices.serial : S.devices.video;
+        inp = h("select", { "data-path": path, "data-type": "text" }, h("option", { value: "auto", selected: val === "auto" }, "Automatisch"),
+          list.map(d => h("option", { value: d.device, selected: d.device === val }, d.label)),
+          val !== "auto" && !list.some(d => d.device === val) ? h("option", { value: val, selected: true }, val + " (nicht gefunden)") : null);
+      } else if (Array.isArray(type)) {
+        inp = h("select", { "data-path": path, "data-type": typeof val === "number" ? "number" : "text" },
+          type.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return h("option", { value: v, selected: String(v) === String(val) }, l); }));
+      } else inp = h("input", { type: type === "number" ? "number" : "text", step: "any", value: val ?? "", "data-path": path, "data-type": type });
+      body.append(lab(label, inp, help));
+    }
+    g.append(h("div", { class: "panel" }, h("div", { class: "panel-h" }, h("span", { class: "acc" }), sec.t), body));
+  }
+  const gb = h("div", { class: "set-body" }, h("div", { class: "muted small" }, "Lade …"));
+  g.append(h("div", { class: "panel" }, h("div", { class: "panel-h teal" }, h("span", { class: "acc" }), "GRBL-Einstellungen der Steuerung"), gb));
+  api("/api/grbl_settings").then(j => {
+    gb.innerHTML = "";
+    const keys = Object.keys(j.settings).sort((a, b) => parseInt(a.slice(1)) - parseInt(b.slice(1)));
+    if (!keys.length) { gb.append(h("div", { class: "muted small" }, "Nicht verbunden oder noch nicht gelesen.")); return; }
+    const names = { "$22": "Referenzfahrt aktiv", "$30": "Max. S-Wert (100 %)", "$31": "Min. S-Wert", "$32": "Laser-Modus (1 = an)", "$110": "Max. Geschw. X", "$111": "Max. Geschw. Y", "$130": "Verfahrweg X", "$131": "Verfahrweg Y", "$100": "Schritte/mm X", "$101": "Schritte/mm Y" };
+    gb.append(h("div", { class: "small muted" }, j.version || ""));
+    gb.append(h("table", { class: "grbl-table" }, keys.map(k => h("tr", {}, h("td", { class: "mono" }, k), h("td", {}, j.settings[k]), h("td", { class: "muted small" }, names[k] || "")))));
+    gb.append(h("div", { class: "help" }, "Änderungen über die Konsole, z. B. „$32=1“. Tipp: $130/$131 zeigen den Verfahrweg der Maschine – passend als Arbeitsbereich eintragen."));
+  }).catch(() => {});
+}
+$("#set-save").onclick = () => act(async () => {
+  const patch = {};
+  for (const inp of $$("#settings-grid [data-path]")) {
+    const t = inp.dataset.type;
+    let v = t === "check" ? inp.checked : inp.value;
+    if (t === "number") v = parseFloat(v);
+    if (t === "number" && isNaN(v)) continue;
+    setPath(patch, inp.dataset.path, v);
+  }
+  const j = await api("/api/config", patch);
+  S.cfg = j.config;
+  layoutStage(); refreshAllPreviews(); renderSettings();
+  toast(j.restart_needed ? "Gespeichert – Port-Änderung wird nach Neustart aktiv" : "Einstellungen gespeichert", j.restart_needed ? "warn" : "");
+});
+$("#set-reload").onclick = async () => { S.cfg = await api("/api/config"); renderSettings(); };
+$("#set-devices").onclick = async () => { S.devices = await api("/api/devices"); renderSettings(); toast("Geräteliste aktualisiert"); };
+$("#set-restart").onclick = () => act(async () => {
+  if (!confirm("Programm neu starten? Ein laufender Auftrag wird abgebrochen.")) return;
+  await api("/api/restart", {});
+  toast("Neustart … Seite lädt gleich neu (bei geändertem Port neue Adresse aufrufen)", "warn");
+  setTimeout(() => location.reload(), 6000);
+});
+
+// ===================================================================== Start
+async function init() {
+  S.cfg = await api("/api/config");
+  const [ws, fonts, devices] = await Promise.all([api("/api/workspace"), api("/api/fonts"), api("/api/devices").catch(() => ({ serial: [], video: [] }))]);
+  S.ws = { default_profile: ws.default_profile || "pappel-3-gravur", elements: ws.elements || [] };
+  S.fonts = fonts.fonts; S.defFont = fonts.default; S.devices = devices;
+  await loadProfiles();
+  $("#jog-feed").value = S.cfg.laser.jog_speed;
+  S.camMode = localStorage.getItem("camMode") || "live";
+  $("#cam-mode").value = S.camMode;
+  renderJogSteps();
+  fitZoom(); renderList(); renderProps(); updateCam();
+  poll(); pollConsole();
+}
+window.addEventListener("resize", debounce(() => { if (S.tab === "work") fitZoom(); }, 300));
+init().catch(e => toast("Start fehlgeschlagen: " + e.message, "err"));

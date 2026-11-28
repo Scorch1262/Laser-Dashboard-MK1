@@ -1,0 +1,59 @@
+"""Schnelltests ohne Hardware:  python3 -m pytest tests  (oder python3 tests/test_gcode.py)"""
+
+import os
+import sys
+import tempfile
+
+os.environ.setdefault("LASER_DATA_DIR", tempfile.mkdtemp())
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from laser_dashboard import gcode, render  # noqa: E402
+from laser_dashboard.config import Config, Profiles  # noqa: E402
+
+
+def _ws():
+    return {"default_profile": "pappel-3-gravur", "elements": [
+        {"type": "text", "text": "Test ÄÖÜ", "font": render.default_font(), "cx": 50, "cy": 30, "w": 40, "h": 10, "rot": 20},
+        {"type": "shape", "shape": "rect", "filled": False, "stroke_mm": 0.5, "cx": 50, "cy": 70, "w": 40, "h": 20,
+         "rot": 0, "profile": "pappel-3-schnitt"},
+    ]}
+
+
+def test_build_job():
+    cfg = Config().get()
+    lines, stats = gcode.build_job(_ws(), cfg, Profiles(), 1000)
+    assert stats["lines"] > 100 and stats["estimate_s"] > 0
+    assert any(l.startswith("M4") for l in lines)
+    assert lines[-2].startswith("M5") or "M5 S0" in lines
+    # Schnitt kommt nach der Gravur
+    ops = [e["operation"] for e in stats["elements"]]
+    assert ops == ["gravur", "schnitt"]
+    for l in lines:
+        for part in ("X", "Y"):
+            if l.startswith(("G0", "G1")) and part in l:
+                val = float(l.split(part)[1].split("S")[0].split("F")[0].split("Y")[0])
+                assert -0.01 <= val <= 110.01
+
+
+def test_out_of_bounds():
+    cfg = Config().get()
+    ws = _ws()
+    ws["elements"][0]["cx"] = 200
+    try:
+        gcode.build_job(ws, cfg, Profiles(), 1000)
+    except ValueError as e:
+        assert "Außerhalb" in str(e)
+    else:
+        raise AssertionError("Fehler erwartet")
+
+
+def test_profiles_valid():
+    for p in Profiles().all():
+        assert 0 < p["power"] <= 100 and p["speed"] > 0 and p["passes"] >= 1
+
+
+if __name__ == "__main__":
+    test_build_job()
+    test_out_of_bounds()
+    test_profiles_valid()
+    print("Alle Tests bestanden")

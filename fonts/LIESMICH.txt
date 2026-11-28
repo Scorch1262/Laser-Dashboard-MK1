@@ -1,0 +1,3 @@
+Eigene Schriftarten (.ttf / .otf) hier ablegen.
+Danach in der Weboberfläche die Seite neu laden bzw. das Programm neu starten –
+die Schriften erscheinen dann in der Auswahl bei Text-Elementen.
