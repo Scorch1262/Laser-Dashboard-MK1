@@ -6,12 +6,13 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 
 ![Oberfläche](docs/screenshot.png)
 
-**Version:** 1.3.2
+**Version:** 1.4.0
 
 ## Funktionen
 
 - **Live-Kamerabild als Arbeitsfläche** – perspektivisch entzerrt und maßstabsgetreu (mm), nach einmaliger Kalibrierung
 - **Texte, Bilder und Formen** direkt auf dem Kamerabild positionieren, skalieren und drehen (Maus oder Touch)
+- **QR-Codes** automatisch aus Text, Link oder WLAN-Zugang erzeugen – mit Fehlerkorrektur, Ruhezone, Invertieren und Größenwarnung
 - **Vorschau exakt wie gelasert** – der Server rendert jedes Element genau so, wie es später graviert wird
 - **Gravur** (Schwellwert, Dithering für Fotos, Graustufen) und **Schnitt** (automatische Konturerkennung)
 - **54 fertige Materialprofile** für 5-W-Diodenlaser: **PLA aus dem 3D-Drucker in allen gängigen Farben**, Holz, Sperrholz, MDF, Papier, Karton, Leder, Filz, Kork, Schiefer, Fliese, Glas, eloxiertes Alu, Edelstahl mit Markierspray, schwarzes Acryl, Lebensmittel …
@@ -31,12 +32,12 @@ Voraussetzung: frisch installiertes **Raspberry Pi OS** (Bookworm oder neuer, Li
 
 1. ZIP auf den Pi kopieren (vom PC aus, `<benutzer>` und `<IP-des-Pi>` ersetzen):
    ```bash
-   scp Laser-Dashboard-MK1-v1.3.2.zip <benutzer>@<IP-des-Pi>:~
+   scp Laser-Dashboard-MK1-v1.4.0.zip <benutzer>@<IP-des-Pi>:~
    ```
 2. Auf dem Pi anmelden und entpacken:
    ```bash
    ssh <benutzer>@<IP-des-Pi>
-   unzip Laser-Dashboard-MK1-v1.3.2.zip
+   unzip Laser-Dashboard-MK1-v1.4.0.zip
    cd Laser-Dashboard-MK1
    ```
 3. Installieren:
@@ -89,6 +90,20 @@ Unter **Einstellungen → Software-Update** prüft das Programm, ob im GitHub-Re
 - Ändert ein Update die `install.sh` (z. B. neue Pakete), weist die Seite darauf hin: dann einmal `sudo bash install.sh` ausführen.
 
 **Neue Version veröffentlichen:** Nummer in `VERSION` erhöhen, Abschnitt in `CHANGELOG.md` ergänzen (`## v1.2.0 – Datum`), auf `main` pushen.
+
+## QR-Codes
+
+**Elemente hinzufügen → QR-Code** legt einen QR-Code auf die Arbeitsfläche. Text oder Link eingeben – der Code wird sofort
+neu erzeugt. Im Modus **WLAN-Zugang** genügen Netzwerkname und Passwort; Gäste scannen den Code und sind verbunden.
+
+- **Größe:** Unten im Eigenschaftenfeld steht die Modulgröße. Zum sicheren Scannen sollte ein Modul mindestens 0,5 mm groß sein,
+  sonst erscheint eine Warnung. Längere Texte brauchen mehr Module, also einen größeren Code.
+- **Fehlerkorrektur:** M ist ein guter Standard. Q oder H bleiben trotz Brandflecken, Maserung oder Kratzern lesbar, brauchen aber mehr Platz.
+- **Invertieren:** Auf Material, das beim Lasern **hell** wird (Schiefer, eloxiertes Aluminium, lackiertes Metall, dunkles Acryl),
+  muss der Code invertiert werden, sonst ist er nicht lesbar.
+- **Ruhezone:** Der helle Rand um den Code (2–4 Module) gehört dazu – nichts anderes direkt daneben gravieren.
+- Am besten mit **Schwellwert**-Profil gravieren (Standard bei QR-Codes) und vorher einmal den Materialtest machen,
+  damit die dunklen Felder kräftig, aber nicht ausgefranst werden.
 
 ## Profile
 
@@ -146,6 +161,7 @@ Laser-Dashboard-MK1/
 │   ├── updater.py               Software-Update aus dem GitHub-Repo
 │   ├── jobs.py                  G-Code-Berechnung im eigenen Prozess
 │   ├── materialtest.py          Testmuster und Verlauf der Materialtests
+│   ├── qr.py                    QR-Code-Erzeugung (ISO/IEC 18004, ohne Zusatzpakete)
 │   ├── sysinfo.py               Pi-Zustand (Unterspannung, Temperatur)
 │   ├── profiles_builtin.json    Mitgelieferte Materialprofile
 │   ├── templates/index.html

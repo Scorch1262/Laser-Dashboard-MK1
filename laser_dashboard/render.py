@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
+from . import qr
 from .config import FONT_DIRS, UPLOAD_DIR
 
 try:
@@ -113,8 +114,35 @@ def source_image(el):
     return None
 
 
+@functools.lru_cache(maxsize=32)
+def _qr_matrix(text, ecl):
+    m, ver = qr.encode(text, ecl)
+    return m, ver
+
+
+def qr_image(el):
+    """QR-Code als Bild mit 1 Pixel je Modul (schwarz = wird gelasert)."""
+    m, _ = _qr_matrix(qr.payload(el), el.get("qr_ecl", "M"))
+    border = max(0, min(10, int(el.get("qr_border", 2))))
+    full = np.pad(m, border, constant_values=False)
+    if el.get("invert"):
+        full = ~full  # für Materialien, die beim Lasern hell werden (Schiefer, eloxiertes Alu …)
+    return Image.fromarray(np.where(full, 0, 255).astype(np.uint8), "L")
+
+
+def qr_info(el):
+    m, ver = _qr_matrix(qr.payload(el), el.get("qr_ecl", "M"))
+    border = max(0, min(10, int(el.get("qr_border", 2))))
+    total = int(m.shape[0]) + 2 * border
+    return {"version": ver, "modules": int(m.shape[0]), "total": total,
+            "module_mm": round(float(el.get("w", 20)) / total, 3)}
+
+
 def measure(el):
     """Natürliches Seitenverhältnis (Breite/Höhe) eines Elements."""
+    if el.get("type") == "qr":
+        qr_image(el)  # prüft den Inhalt (z. B. Text zu lang)
+        return 1.0
     img = source_image(el)
     if img is None:
         return 1.0
@@ -160,6 +188,12 @@ def render_gray(el, res, rotate=True, for_kontur=False):
     hpx = max(1, int(round(h_mm * res)))
     if el.get("type") == "shape":
         img = _shape_image(el, wpx, hpx, res, filled_override=True if for_kontur else None)
+    elif el.get("type") == "qr":
+        # Module scharfkantig vergrößern (keine Weichzeichnung, sonst schlechter lesbar)
+        src = qr_image(el)
+        if el.get("mirror"):
+            src = ImageOps.mirror(src)
+        img = src.resize((wpx, hpx), Image.NEAREST)
     else:
         src = source_image(el)
         if el.get("mirror"):

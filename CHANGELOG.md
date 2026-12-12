@@ -1,5 +1,16 @@
 # Änderungen
 
+## v1.4.0 – 2026-12-12
+- Neues Element **QR-Code** unter „Elemente hinzufügen“: wird automatisch aus dem eingegebenen Text oder Link erzeugt
+  und bei jeder Eingabe sofort neu berechnet
+- Zusätzlich Modus **WLAN-Zugang** (Netzwerkname, Passwort, Verschlüsselung, verstecktes Netz) – Handy scannen und verbinden
+- Einstellbar: Fehlerkorrektur L/M/Q/H, Ruhezone, Invertieren (für Schiefer, eloxiertes Alu, lackiertes Metall,
+  dunkles Acryl – dort wird die Gravur hell), Spiegeln
+- Anzeige von QR-Version, Modulanzahl und Modulgröße; Warnung, wenn die Module zum sicheren Scannen zu klein sind
+- Module werden scharfkantig gerastert (kein Weichzeichnen) und bleiben quadratisch; Drehen, Verschieben, Skalieren wie bei
+  allen Elementen, Gravur oder Schnitt über Profile
+- Eigener QR-Erzeuger nach ISO/IEC 18004 (Byte-Modus/UTF-8, Versionen 1–40) – keine zusätzliche Installation nötig
+
 ## v1.3.2 – 2026-12-12
 - App-Icon: Beim Speichern als Web-App („Zum Home-Bildschirm“ auf iPad/iPhone) erscheint jetzt das Laser-Dashboard-Logo
   (PNG-Icons 152/167/180 px für iPadOS/iOS, 192/512 px und maskierbare Variante für Android/Chrome)

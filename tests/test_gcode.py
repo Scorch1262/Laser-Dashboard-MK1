@@ -82,10 +82,34 @@ def test_materialtest():
     assert materialtest.history()[0]["best"] == [0, 0]
 
 
+def test_qr():
+    import cv2
+    import numpy as np
+    from laser_dashboard import qr
+    det = cv2.QRCodeDetector()
+    for text, ecl in (("https://example.com/werkstatt?id=4711", "M"), ("Grüße aus der Werkstatt", "Q"), ("1", "H")):
+        m, ver = qr.encode(text, ecl)
+        img = np.where(np.pad(m, 4, constant_values=False), 0, 255).astype(np.uint8)
+        img = cv2.resize(img, None, fx=8, fy=8, interpolation=cv2.INTER_NEAREST)
+        assert det.detectAndDecode(img)[0] == text
+    el = {"type": "qr", "qr_mode": "wifi", "wifi_ssid": "Netz;1", "wifi_pw": "a:b", "wifi_enc": "WPA"}
+    assert qr.payload(el) == "WIFI:T:WPA;S:Netz\\;1;P:a\\:b;;"
+    el = {"type": "qr", "text": "Test", "w": 20, "h": 20, "cx": 50, "cy": 50, "rot": 0}
+    lines, stats = gcode.build_job({"elements": [el], "default_profile": "pappel-3-gravur"}, Config().get(), Profiles(), 1000)
+    assert stats["lines"] > 50
+    try:
+        qr.encode("x" * 3000, "H")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Fehler bei zu langem Text erwartet")
+
+
 if __name__ == "__main__":
     test_build_job()
     test_out_of_bounds()
     test_profiles_valid()
     test_job_builder_process()
     test_materialtest()
+    test_qr()
     print("Alle Tests bestanden")

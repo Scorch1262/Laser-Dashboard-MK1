@@ -452,7 +452,9 @@ def uploads(fname):
 
 @app.route("/api/measure", methods=["POST"])
 def api_measure():
-    return ok(aspect=render.measure(body()))
+    el = body()
+    extra = {"qr": render.qr_info(el)} if el.get("type") == "qr" else {}
+    return ok(aspect=render.measure(el), **extra)
 
 
 @app.route("/api/preview", methods=["POST"])

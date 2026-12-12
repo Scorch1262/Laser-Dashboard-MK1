@@ -214,7 +214,7 @@ $("#zoom-in").onclick = () => { S.zoom = clamp(S.zoom * 1.25, 0.5, 40); layoutSt
 $("#zoom-out").onclick = () => { S.zoom = clamp(S.zoom / 1.25, 0.5, 40); layoutStage(); };
 $("#zoom-fit").onclick = fitZoom;
 
-const ICON = { text: "T", image: "B", shape: "▭" };
+const ICON = { text: "T", image: "B", shape: "▭", qr: "QR" };
 
 function placeEl(el) {
   let d = domMap.get(el.id);
@@ -276,7 +276,11 @@ function requestPreview(el, delay = 250) {
       el._purl = url; el._pkey = key;
       const d = domMap.get(el.id);
       if (d) d.querySelector("img").src = url;
-    } catch (e) { toast(`${el.name}: ${e.message}`, "err"); el._pkey = key; }
+    } catch (e) {
+      // QR-Codes zeigen Inhaltsfehler im Info-Feld – keine zusätzliche Meldung
+      if (el.type !== "qr") toast(`${el.name}: ${e.message}`, "err");
+      el._pkey = key;
+    }
     el._loading = false;
   }, delay);
 }
@@ -361,7 +365,7 @@ function select(id) {
 // ----- Elemente anlegen
 function addEl(el) {
   el = { id: uid(), rot: 0, profile: "", operation: "", visible: true, lock_aspect: true, ...el };
-  el.name = el.name || ({ text: "Text", image: "Bild", shape: "Form" }[el.type]) + " " + (S.ws.elements.length + 1);
+  el.name = el.name || ({ text: "Text", image: "Bild", shape: "Form", qr: "QR-Code" }[el.type]) + " " + (S.ws.elements.length + 1);
   S.ws.elements.push(el);
   select(el.id); saveWs();
   return el;
@@ -386,6 +390,33 @@ $("#add-text").onclick = () => {
   const el = addEl({ type: "text", text: "Text", font: S.defFont, align: "center", line_spacing: 1, cx: W() / 2, cy: H() / 2, w: 30, h: 10 });
   act(() => fitText(el));
 };
+$("#add-qr").onclick = () => {
+  const size = Math.round(Math.min(30, W() * 0.4, H() * 0.4));
+  const el = addEl({ type: "qr", qr_mode: "text", text: "https://example.com", qr_ecl: "M", qr_border: 2, invert: false,
+    wifi_ssid: "", wifi_pw: "", wifi_enc: "WPA", wifi_hidden: false,
+    cx: W() / 2, cy: H() / 2, w: size, h: size, lock_aspect: true });
+  qrRefresh(el);
+};
+// QR-Inhalt prüfen und Kennzahlen holen (Version, Module, Modulgröße)
+async function qrRefresh(el) {
+  try {
+    const j = await api("/api/measure", cleanEl(el));
+    el._qr = j.qr; el._qrErr = "";
+  } catch (e) { el._qr = null; el._qrErr = e.message; }
+  qrInfoUpdate(el);
+  requestPreview(el); saveWs();
+}
+function qrInfoUpdate(el) {
+  const box = $("#qr-info");
+  if (!box || S.sel !== el.id) return;
+  if (el._qrErr) { box.className = "qr-info err"; box.textContent = "⚠ " + el._qrErr; return; }
+  if (!el._qr) { box.className = "qr-info"; box.textContent = "…"; return; }
+  const mm = el.w / el._qr.total;
+  const tooSmall = mm < 0.5;
+  box.className = "qr-info" + (tooSmall ? " warn" : "");
+  box.innerHTML = `Version ${el._qr.version} · ${el._qr.modules}×${el._qr.modules} Module · Modul ${mm.toFixed(2).replace(".", ",")} mm` +
+    (tooSmall ? `<br>⚠ Module sehr klein – zum sicheren Scannen mind. ${Math.ceil(el._qr.total * 0.5)} mm groß machen, kürzeren Text oder niedrigere Fehlerkorrektur wählen.` : "");
+}
 $("#add-rect").onclick = () => addEl({ type: "shape", shape: "rect", filled: false, stroke_mm: 0.5, cx: W() / 2, cy: H() / 2, w: 40, h: 30, lock_aspect: false });
 $("#add-ellipse").onclick = () => addEl({ type: "shape", shape: "ellipse", filled: false, stroke_mm: 0.5, cx: W() / 2, cy: H() / 2, w: 30, h: 30, lock_aspect: true });
 $("#image-file").onchange = async e => {
@@ -444,6 +475,7 @@ function syncGeomInputs() {
     if (document.activeElement === inp) continue;
     inp.value = r2(el[inp.dataset.geo] || 0);
   }
+  if (el.type === "qr") qrInfoUpdate(el);   // Modulgröße bei Größenänderung aktualisieren
 }
 
 function renderProps() {
@@ -482,6 +514,34 @@ function renderProps() {
       lab("Linie mm", numIn(() => el.stroke_mm, v => { el.stroke_mm = clamp(v, 0.1, 20); }, { step: "0.1", after: () => changed() }))));
     box.append(h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!el.filled, onchange: e => { el.filled = e.target.checked; changed(); } }), "Gefüllt (nur Gravur)"));
   }
+  if (el.type === "qr") {
+    const re = debounce(() => qrRefresh(el), 350);
+    box.append(h("div", { class: "props-sec" }, "QR-Code"));
+    box.append(lab("Inhalt", selectIn([["text", "Text / Link"], ["wifi", "WLAN-Zugang"]], el.qr_mode || "text",
+      v => { el.qr_mode = v; renderProps(); qrRefresh(el); })));
+    if ((el.qr_mode || "text") === "wifi") {
+      box.append(lab("WLAN-Name (SSID)", h("input", { type: "text", value: el.wifi_ssid || "", oninput: e => { el.wifi_ssid = e.target.value; re(); } })));
+      box.append(h("div", { class: "grid2" },
+        lab("Verschlüsselung", selectIn([["WPA", "WPA/WPA2/WPA3"], ["WEP", "WEP"], ["nopass", "offen"]], el.wifi_enc || "WPA",
+          v => { el.wifi_enc = v; re(); })),
+        lab("Passwort", h("input", { type: "text", value: el.wifi_pw || "", autocomplete: "off", oninput: e => { el.wifi_pw = e.target.value; re(); } }))));
+      box.append(h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!el.wifi_hidden, onchange: e => { el.wifi_hidden = e.target.checked; re(); } }), "Verstecktes Netzwerk"));
+      box.append(h("div", { class: "help" }, "Handykamera auf den Code halten → „Mit WLAN verbinden“. Hinweis: Das Passwort steht lesbar im Projekt und im QR-Code."));
+    } else {
+      box.append(h("textarea", { rows: 3, placeholder: "Link (https://…) oder beliebiger Text", value: el.text || "",
+        oninput: e => { el.text = e.target.value; re(); } }));
+    }
+    box.append(h("div", { class: "grid2" },
+      lab("Fehlerkorrektur", selectIn([["L", "L – 7 %"], ["M", "M – 15 %"], ["Q", "Q – 25 %"], ["H", "H – 30 %"]], el.qr_ecl || "M",
+        v => { el.qr_ecl = v; qrRefresh(el); })),
+      lab("Ruhezone (Module)", numIn(() => el.qr_border ?? 2, v => { el.qr_border = clamp(Math.round(v), 0, 10); }, { step: "1", min: 0, max: 10, after: re }))));
+    box.append(h("div", { class: "help" }, "Höhere Fehlerkorrektur bleibt trotz Brandflecken oder Kratzern lesbar, braucht aber mehr Module. Ruhezone: heller Rand um den Code (2–4 Module)."));
+    box.append(h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!el.invert, onchange: e => { el.invert = e.target.checked; changed(); } }),
+      "Invertieren (für Material, das hell graviert)"));
+    box.append(h("div", { class: "help" }, "Für Schiefer, eloxiertes Alu, lackiertes Metall oder dunkles Acryl: dort wird die Gravur hell – dann invertieren."));
+    box.append(h("div", { id: "qr-info", class: "qr-info" }, "…"));
+    setTimeout(() => el._qr || el._qrErr ? qrInfoUpdate(el) : qrRefresh(el), 0);
+  }
   if (el.type === "text") box.append(h("label", { class: "chk" }, h("input", { type: "checkbox", checked: !!el.mirror, onchange: e => { el.mirror = e.target.checked; changed(); } }), "Spiegeln (z. B. für Stempel)"));
 
   // Geometrie
@@ -500,6 +560,7 @@ function renderProps() {
     lab("Breite", numIn(() => el.w, sizeSet("w"), { geo: "w", min: 0.5, after: () => { placeEl(el); requestPreview(el, 500); saveWs(); } })),
     lab("Höhe", numIn(() => el.h, sizeSet("h"), { geo: "h", min: 0.5, after: () => { placeEl(el); requestPreview(el, 500); saveWs(); } })),
     lab("Drehung °", numIn(() => el.rot || 0, v => { el.rot = ((v % 360) + 360) % 360; }, { geo: "rot", step: "1", after: geoAfter })),
+    el.type === "qr" ? h("div", { class: "help", style: "display:flex;align-items:flex-end" }, "QR-Codes bleiben quadratisch") :
     h("div", { style: "display:flex;align-items:flex-end" }, h("label", { class: "chk" },
       h("input", { type: "checkbox", checked: el.lock_aspect !== false, onchange: e => { el.lock_aspect = e.target.checked; saveWs(); } }), "Seitenverh. sperren"))));
   box.append(h("div", { class: "row" },

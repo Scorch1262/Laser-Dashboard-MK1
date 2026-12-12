@@ -99,8 +99,8 @@ textarea { resize: vertical; min-height: 60px; font-family: var(--sans); }
 /* ---------- Arbeitsfläche ---------- */
 .work-grid { display: grid; grid-template-columns: 300px minmax(0, 1fr) 300px; gap: 12px; align-items: start; }
 .left, .right { max-height: calc(100vh - 90px); overflow: auto; position: sticky; top: 66px; }
-.add-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding: 10px 12px; }
-.add-row .btn { padding: 8px 4px; flex-direction: column; gap: 2px; font-size: 11px; }
+.add-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; padding: 10px 10px; }
+.add-row .btn { padding: 7px 2px; flex-direction: column; gap: 2px; font-size: 10.5px; }
 .add-row .btn svg { width: 18px; height: 18px; }
 #el-list { padding: 0 8px 8px; display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow: auto; }
 .el-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
@@ -260,3 +260,6 @@ input:disabled, select:disabled { opacity: .4; cursor: not-allowed; }
 #mt-svg .mt-h-nw, #mt-svg .mt-h-se { cursor: nwse-resize; }
 #mt-svg .mt-h-ne, #mt-svg .mt-h-sw { cursor: nesw-resize; }
 #mt-img { pointer-events: none; }
+.qr-info { font: 11px var(--mono); color: var(--muted); background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
+.qr-info.warn { color: var(--amber); border-color: var(--amber-d); }
+.qr-info.err { color: #ff8587; border-color: #8a2a2b; }
