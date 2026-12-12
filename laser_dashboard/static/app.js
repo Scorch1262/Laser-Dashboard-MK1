@@ -155,6 +155,14 @@ function drawGrid() {
   svg.innerHTML = s;
 }
 
+// Ein Bild-Element auf eine Quelle setzen; force = Stream neu aufbauen
+function setStream(img, base, force) {
+  if (!base) { if (img.dataset.base) { img.dataset.base = ""; img.removeAttribute("src"); } return; }
+  if (force || img.dataset.base !== base) {
+    img.dataset.base = base;
+    img.src = base + (base.endsWith(".mjpg") ? "?r=" + Date.now() : "");
+  }
+}
 function updateCam(force) {
   // Kein Stream in versteckten Tabs: Browser erlauben nur ~6 Verbindungen je Server –
   // mehrere offene Tabs mit Live-Bild würden sonst alle Anfragen blockieren.
@@ -163,20 +171,40 @@ function updateCam(force) {
   let want = "";
   if (show && S.camMode === "live") want = "/camera/birdview.mjpg";
   if (show && S.camMode === "still") want = camImg.dataset.still || ("/camera/birdview.jpg?t=" + Date.now());
-  if (force && want && S.camMode === "live") want += "?r=" + Date.now();
-  if (camImg.dataset.src !== want) {
-    camImg.dataset.src = want;
-    if (want) camImg.src = want; else camImg.removeAttribute("src");
-  }
+  setStream(camImg, want, force);
+  // Materialtest: immer Live-Bild (auch während gelasert wird)
+  const mtShow = S.tab === "calib" && S.calibMode === "test" && !document.hidden;
+  setStream($("#mt-img"), mtShow ? "/camera/birdview.mjpg" : "", force);
 }
 // Live-Bild selbst wiederherstellen (Netzwerk-Aussetzer, Server-Neustart, Tab im Hintergrund)
-let camRetry = null;
-camImg.addEventListener("error", () => {
-  if (!camImg.dataset.src) return;
-  clearTimeout(camRetry);
-  camRetry = setTimeout(() => updateCam(true), 2000);
-});
+for (const img of [camImg, $("#mt-img")]) {
+  let retry = null;
+  img.addEventListener("error", () => {
+    if (!img.dataset.base) return;
+    clearTimeout(retry);
+    retry = setTimeout(() => setStream(img, img.dataset.base, true), 2000);
+  });
+}
 document.addEventListener("visibilitychange", () => updateCam(!document.hidden));
+// Eingefrorenen Stream erkennen: alle 4 s ein Mini-Abbild vergleichen; 3× identisch -> neu verbinden
+const stallCv = document.createElement("canvas"); stallCv.width = 24; stallCv.height = 14;
+const stallCtx = stallCv.getContext("2d", { willReadFrequently: true });
+setInterval(() => {
+  for (const img of [camImg, $("#mt-img")]) {
+    if (!img.dataset.base || !img.dataset.base.endsWith(".mjpg") || !img.naturalWidth) continue;
+    if (!S.state || !S.state.camera.live) continue;
+    let sig = "";
+    try {
+      stallCtx.drawImage(img, 0, 0, 24, 14);
+      const d = stallCtx.getImageData(0, 0, 24, 14).data;
+      let a = 0, b = 0;
+      for (let i = 0; i < d.length; i += 4) { a = (a + d[i] + d[i + 1] * 3) % 1000003; b = (b * 31 + d[i + 2]) % 1000003; }
+      sig = a + ":" + b;
+    } catch (e) { continue; }
+    if (sig === img._sig) img._same = (img._same || 0) + 1; else { img._sig = sig; img._same = 0; }
+    if (img._same >= 3) { img._same = 0; setStream(img, img.dataset.base, true); }
+  }
+}, 4000);
 $("#cam-mode").onchange = e => { S.camMode = e.target.value; camImg.dataset.still = ""; localStorage.setItem("camMode", S.camMode); updateCam(); };
 $("#cam-refresh").onclick = () => { camImg.dataset.still = "/camera/birdview.jpg?t=" + Date.now(); if (S.camMode === "still") updateCam(); };
 $("#cam-opacity").oninput = e => { camImg.style.opacity = e.target.value; };
@@ -807,6 +835,7 @@ function calibMode(m) {
   $("#calib-cam").classList.toggle("hidden", m !== "cam");
   $("#calib-test").classList.toggle("hidden", m !== "test");
   if (m === "test") openMaterialTest(); else openCalib();
+  updateCam();
 }
 
 function mtDefaults(p) {
@@ -895,11 +924,11 @@ async function openMaterialTest() {
   $("#mt-stage").style.width = `min(100%, ${Math.round(62 * W_ / H_)}vh)`;
   $("#mt-svg").setAttribute("viewBox", `0 0 ${W_} ${H_}`);
   $("#mt-svg").setAttribute("preserveAspectRatio", "none");
-  $("#mt-img").src = "/camera/birdview.jpg?t=" + Date.now();
+  updateCam();
   mtPlan();
   mtLoadHistory();
 }
-$("#mt-refresh").onclick = () => { $("#mt-img").src = "/camera/birdview.jpg?t=" + Date.now(); };
+$("#mt-refresh").onclick = () => updateCam(true);
 
 async function mtPlan() {
   const id = ++MT.req;
@@ -926,31 +955,110 @@ function mtDraw() {
   let s = `<rect x="0" y="0" width="${W()}" height="${H()}" fill="none" stroke="rgba(45,212,191,.4)" stroke-width="0.3"/>`;
   if (p) {
     const [x0, y0, x1, y1] = p.meta.bbox, cut = p.meta.operation === "schnitt";
-    s += `<rect x="${x0 - 1}" y="${y0 - 1}" width="${x1 - x0 + 2}" height="${y1 - y0 + 2}" fill="rgba(0,0,0,.25)" stroke="${p.meta.fits ? "#2dd4bf" : "#ff4d4f"}" stroke-width="0.35" stroke-dasharray="1.5 1"/>`;
+    const col = p.meta.fits ? "#2dd4bf" : "#ff4d4f";
+    const pxmm = Math.max(0.5, $("#mt-stage").clientWidth / W());
+    const hs = 12 / pxmm, sw = 1.5 / pxmm;
+    s += `<g id="mt-pat">`;
+    s += `<rect class="mt-body" x="${x0 - 1}" y="${y0 - 1}" width="${x1 - x0 + 2}" height="${y1 - y0 + 2}" fill="rgba(0,0,0,.25)" stroke="${col}" stroke-width="${sw}" stroke-dasharray="${4 / pxmm} ${3 / pxmm}"/>`;
     for (const el of p.elements) {
       if (el.role === "cell") {
         s += cut
-          ? `<rect x="${el.cx - el.w / 2}" y="${el.cy - el.h / 2}" width="${el.w}" height="${el.h}" fill="none" stroke="#2dd4bf" stroke-width="0.35"/>`
-          : `<rect x="${el.cx - el.w / 2}" y="${el.cy - el.h / 2}" width="${el.w}" height="${el.h}" fill="#ffb000" fill-opacity="${0.25 + 0.65 * (el.override.power / 100)}"/>`;
+          ? `<rect class="mt-body" x="${el.cx - el.w / 2}" y="${el.cy - el.h / 2}" width="${el.w}" height="${el.h}" fill="rgba(45,212,191,.05)" stroke="#2dd4bf" stroke-width="${sw}"/>`
+          : `<rect class="mt-body" x="${el.cx - el.w / 2}" y="${el.cy - el.h / 2}" width="${el.w}" height="${el.h}" fill="#ffb000" fill-opacity="${0.25 + 0.65 * (el.override.power / 100)}"/>`;
       } else if (el.type === "text") {
         const t = el.text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-        s += `<text x="${el.cx}" y="${el.cy + el.h * 0.36}" font-size="${el.h}" text-anchor="middle" fill="#ffb000" font-family="DejaVu Sans, sans-serif" font-weight="700" textLength="${el.w}" lengthAdjust="spacingAndGlyphs">${t}</text>`;
+        s += `<text class="mt-body" x="${el.cx}" y="${el.cy + el.h * 0.36}" font-size="${el.h}" text-anchor="middle" fill="#ffb000" font-family="DejaVu Sans, sans-serif" font-weight="700" textLength="${el.w}" lengthAdjust="spacingAndGlyphs">${t}</text>`;
       }
     }
+    s += `</g>`;
+    // Anfasser an den Ecken (Größe ziehen)
+    const corners = { nw: [x0 - 1, y0 - 1], ne: [x1 + 1, y0 - 1], sw: [x0 - 1, y1 + 1], se: [x1 + 1, y1 + 1] };
+    for (const [c, [cx, cy]] of Object.entries(corners)) {
+      s += `<rect class="mt-h mt-h-${c}" data-c="${c}" x="${cx - hs / 2}" y="${cy - hs / 2}" width="${hs}" height="${hs}" rx="${hs * 0.2}" fill="#ffb000" stroke="#000" stroke-width="${sw}"/>`;
+    }
+    s += `<text id="mt-dim" x="${x0 - 1}" y="${y1 + 1 + hs * 1.6}" font-size="${13 / pxmm}" font-weight="700" fill="${col}" font-family="monospace" pointer-events="none">${p.meta.size_mm[0]} × ${p.meta.size_mm[1]} mm</text>`;
   }
   const st = S.state;
   if (st && st.laser.connected) {
     const [hx, hy] = st.laser.head_design;
-    s += `<path d="M${hx - 3} ${hy}H${hx + 3}M${hx} ${hy - 3}V${hy + 3}" stroke="#ff4d4f" stroke-width="0.5"/>`;
+    s += `<path d="M${hx - 3} ${hy}H${hx + 3}M${hx} ${hy - 3}V${hy + 3}" stroke="#ff4d4f" stroke-width="0.5" pointer-events="none"/>`;
   }
   svg.innerHTML = s;
 }
-$("#mt-stage").addEventListener("click", e => {
-  const r = e.currentTarget.getBoundingClientRect();
-  $("#mt-x").value = r2((e.clientX - r.left) / r.width * W());
-  $("#mt-y").value = r2((e.clientY - r.top) / r.height * H());
-  mtPlan();
+
+// ----- Maus/Touch im Materialtest: Klick = Position, Ziehen = verschieben, Ecken = Größe
+let mtDrag = null;
+function mtMm(e) {
+  const r = $("#mt-stage").getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * W(), y: (e.clientY - r.top) / r.height * H() };
+}
+const MT_FIXED = { nw: ["x1", "y1"], ne: ["x0", "y1"], sw: ["x1", "y0"], se: ["x0", "y0"] };
+$("#mt-stage").addEventListener("pointerdown", e => {
+  const p = mtMm(e), stage = e.currentTarget;
+  const corner = e.target.dataset && e.target.dataset.c;
+  if (MT.plan) {
+    const [x0, y0, x1, y1] = MT.plan.meta.bbox, b = { x0, y0, x1, y1 };
+    if (corner) {
+      const [fxk, fyk] = MT_FIXED[corner];
+      mtDrag = { kind: "resize", corner, fx: b[fxk], fy: b[fyk], w: x1 - x0, h: y1 - y0, s: 1, p0: p };
+    } else if (e.target.classList.contains("mt-body") || (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1)) {
+      mtDrag = { kind: "move", p0: p, x0, y0, dx: 0, dy: 0 };
+    } else mtDrag = { kind: "click", p0: p };
+  } else mtDrag = { kind: "click", p0: p };
+  stage.setPointerCapture(e.pointerId);
+  e.preventDefault();
 });
+$("#mt-stage").addEventListener("pointermove", e => {
+  if (!mtDrag) return;
+  const p = mtMm(e), g = $("#mt-pat"), dim = $("#mt-dim");
+  if (mtDrag.kind === "move") {
+    // innerhalb der Arbeitsfläche halten (sofern das Muster hineinpasst)
+    const [bx0, by0, bx1, by1] = MT.plan.meta.bbox;
+    mtDrag.dx = clamp(p.x - mtDrag.p0.x, Math.min(0, -bx0), Math.max(0, W() - bx1));
+    mtDrag.dy = clamp(p.y - mtDrag.p0.y, Math.min(0, -by0), Math.max(0, H() - by1));
+    if (g) g.setAttribute("transform", `translate(${mtDrag.dx} ${mtDrag.dy})`);
+    $$("#mt-svg .mt-h, #mt-dim").forEach(x => x.setAttribute("visibility", "hidden"));
+  } else if (mtDrag.kind === "resize") {
+    const cell = parseFloat($("#mt-cell").value) || 6;
+    let sc = Math.max(Math.abs(p.x - mtDrag.fx) / mtDrag.w, Math.abs(p.y - mtDrag.fy) / mtDrag.h);
+    sc = clamp(sc, 2 / cell, 40 / cell);          // Feldgröße bleibt zwischen 2 und 40 mm
+    mtDrag.s = sc;
+    const { fx, fy } = mtDrag;
+    if (g) g.setAttribute("transform", `translate(${fx} ${fy}) scale(${sc}) translate(${-fx} ${-fy})`);
+    $$("#mt-svg .mt-h").forEach(x => x.setAttribute("visibility", "hidden"));
+    if (dim) {
+      const ny1 = mtDrag.corner.includes("n") ? fy : fy + mtDrag.h * sc;
+      const nx0 = mtDrag.corner.includes("w") ? fx - mtDrag.w * sc : fx;
+      dim.setAttribute("x", nx0); dim.setAttribute("y", ny1 + parseFloat(dim.getAttribute("font-size")) * 1.6);
+      dim.textContent = `${r2(mtDrag.w * sc)} × ${r2(mtDrag.h * sc)} mm · Feld ${r2(cell * sc)} mm`;
+    }
+  }
+});
+function mtEndDrag(e) {
+  if (!mtDrag) return;
+  const d = mtDrag; mtDrag = null;
+  if (d.kind === "click") {
+    const p = mtMm(e);
+    if (Math.hypot(p.x - d.p0.x, p.y - d.p0.y) > 2) { mtDraw(); return; }
+    const [sw_, sh_] = MT.plan ? MT.plan.meta.size_mm : [0, 0];
+    $("#mt-x").value = r2(clamp(p.x, 0, Math.max(0, W() - sw_))); $("#mt-y").value = r2(clamp(p.y, 0, Math.max(0, H() - sh_)));
+  } else if (d.kind === "move") {
+    if (Math.hypot(d.dx, d.dy) < 0.3) { mtDraw(); return; }
+    $("#mt-x").value = r2(d.x0 + d.dx); $("#mt-y").value = r2(d.y0 + d.dy);
+  } else if (d.kind === "resize") {
+    if (Math.abs(d.s - 1) < 0.01) { mtDraw(); return; }
+    const sc = d.s;
+    const set = (id, lo, hi, step) => { const v = parseFloat($(id).value) || 0; $(id).value = r2(clamp(Math.round(v * sc / step) * step, lo, hi)); };
+    set("#mt-cell", 2, 40, 0.5); set("#mt-gap", 0.5, 20, 0.5); set("#mt-lh", 1.2, 8, 0.1);
+    const nx = d.corner.includes("w") ? d.fx - d.w * sc : d.fx;
+    const ny = d.corner.includes("n") ? d.fy - d.h * sc : d.fy;
+    $("#mt-x").value = r2(nx); $("#mt-y").value = r2(ny);
+  }
+  mtPlan();
+}
+$("#mt-stage").addEventListener("pointerup", mtEndDrag);
+$("#mt-stage").addEventListener("pointercancel", () => { mtDrag = null; mtDraw(); });
+window.addEventListener("resize", () => { if (S.tab === "calib" && S.calibMode === "test") mtDraw(); });
 $("#mt-center").onclick = () => {
   if (!MT.plan) return;
   const [w, hh] = MT.plan.meta.size_mm;
@@ -1021,8 +1129,11 @@ function mtRenderResult(t) {
   if (S.state && S.state.calibrated && t.bbox && t.cells) {
     const [x0, y0, x1, y1] = t.bbox, pad = 2, bw = x1 - x0 + 2 * pad, bh = y1 - y0 + 2 * pad;
     const scale = Math.min(360 / bw, 300 / bh);
-    cam = h("div", { style: `position:relative;width:${bw * scale}px;height:${bh * scale}px;border:1px solid var(--line2);border-radius:4px;overflow:hidden;flex:none;` +
-      `background:#000 url('/camera/birdview.jpg?t=${Date.now()}') no-repeat;background-size:${W() * scale}px ${H() * scale}px;background-position:${-(x0 - pad) * scale}px ${-(y0 - pad) * scale}px` });
+    cam = h("div", { style: `position:relative;width:${bw * scale}px;height:${bh * scale}px;border:1px solid var(--line2);border-radius:4px;overflow:hidden;flex:none;background:#000` });
+    const cv = h("canvas", { width: Math.round(bw * scale), height: Math.round(bh * scale), style: "position:absolute;inset:0;width:100%;height:100%" });
+    cam.append(cv, h("span", { class: "mono", style: "position:absolute;right:4px;top:2px;font-size:9px;color:#ff4d4f;text-shadow:0 0 3px #000" }, "● LIVE"));
+    MT.crop = { cv, x: x0 - pad, y: y0 - pad, w: bw, h: bh };
+    mtCropTick();
     for (const [ci, ri, cx, cy] of t.cells) {
       const c = t.cell_mm;
       cam.append(h("div", { title: `${t.x_values[ci]} / ${t.y_values[ri]}`, onclick: () => pick(ci, ri),
@@ -1066,6 +1177,15 @@ function mtRenderResult(t) {
       await api(`/api/materialtest/${t.id}`, undefined, "DELETE"); MT.cur = null; mtLoadHistory();
     }) }, "Test löschen")));
 }
+// Ausschnitt der Auswertung ~4× pro Sekunde aus dem Live-Bild kopieren (nur eine Stream-Verbindung)
+function mtCropTick() {
+  const c = MT.crop, img = $("#mt-img");
+  if (!c || !c.cv.isConnected || !img.naturalWidth) return;
+  const k = img.naturalWidth / W(), kh = img.naturalHeight / H();
+  try { c.cv.getContext("2d").drawImage(img, c.x * k, c.y * kh, c.w * k, c.h * kh, 0, 0, c.cv.width, c.cv.height); } catch (e) { /* noch kein Bild */ }
+}
+setInterval(() => { if (S.tab === "calib" && S.calibMode === "test") mtCropTick(); }, 250);
+
 function mtFromRequest(t) {
   const r = t.request || {};
   if (r.base_profile) $("#mt-base").value = r.base_profile;

@@ -6,7 +6,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 
 ![Oberfläche](docs/screenshot.png)
 
-**Version:** 1.3.0
+**Version:** 1.3.1
 
 ## Funktionen
 
@@ -31,12 +31,12 @@ Voraussetzung: frisch installiertes **Raspberry Pi OS** (Bookworm oder neuer, Li
 
 1. ZIP auf den Pi kopieren (vom PC aus, `<benutzer>` und `<IP-des-Pi>` ersetzen):
    ```bash
-   scp Laser-Dashboard-MK1-v1.3.0.zip <benutzer>@<IP-des-Pi>:~
+   scp Laser-Dashboard-MK1-v1.3.1.zip <benutzer>@<IP-des-Pi>:~
    ```
 2. Auf dem Pi anmelden und entpacken:
    ```bash
    ssh <benutzer>@<IP-des-Pi>
-   unzip Laser-Dashboard-MK1-v1.3.0.zip
+   unzip Laser-Dashboard-MK1-v1.3.1.zip
    cd Laser-Dashboard-MK1
    ```
 3. Installieren:
@@ -91,7 +91,8 @@ Holz, Leder usw. schwanken stark – deshalb:
 1. **Kalibrierung → Materialtest** öffnen und das Material (Ausgangsprofil) wählen – die Testwerte werden passend vorgeschlagen
 2. Festlegen, was durchprobiert wird: Spalten und Zeilen aus Leistung, Geschwindigkeit, Durchgänge oder Linien/mm
    (z. B. Gravur: Leistung × Geschwindigkeit, Schnitt: Durchgänge × Geschwindigkeit)
-3. Reststück einlegen, Testmuster im Kamerabild platzieren (Klick ins Bild), **Rahmen** prüfen, **Testmuster lasern**
+3. Reststück einlegen, Testmuster im Live-Bild platzieren (Klick ins Bild oder Muster ziehen), Größe an den **Ecken ziehen**,
+   **Rahmen** prüfen, **Testmuster lasern** – das Live-Bild läuft währenddessen weiter
 4. Unter **Ergebnis auswerten** das beste Feld im Kamerabild oder in der Tabelle anklicken → **Als eigenes Profil speichern**
 
 Alle Tests bleiben im Verlauf (mit Notiz und „bestem Feld“) und lassen sich mit denselben Einstellungen wiederholen.

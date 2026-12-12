@@ -1,5 +1,12 @@
 # Änderungen
 
+## v1.3.1 – 2026-12-12
+- Materialtest: Vorschau zeigt jetzt das **Live-Bild** der Kamera statt eines Standbilds – auch während das Testmuster gelasert wird
+- Materialtest-Auswertung: Ausschnitt des Testmusters wird laufend aus dem Live-Bild aktualisiert (Markierung „● LIVE“)
+- Testmuster lässt sich direkt im Kamerabild **an den Ecken größer/kleiner ziehen** (Felder, Abstände und Schrift wachsen mit)
+  und **per Ziehen verschieben**; es bleibt dabei innerhalb der Arbeitsfläche, Größe wird beim Ziehen angezeigt
+- Eingefrorene Live-Bilder (Arbeitsfläche und Materialtest) werden im Browser erkannt und automatisch neu verbunden
+
 ## v1.3.0 – 2026-12-12
 - Neuer Bereich **Kalibrierung → Materialtest**: Testmuster, das zwei Einstellungen gegeneinander durchprobiert
   (Spalten × Zeilen frei wählbar aus Leistung, Geschwindigkeit, Durchgänge, Linien/mm; bis 10 × 10 Felder)
