@@ -6,7 +6,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 
 ![Oberfläche](docs/screenshot.png)
 
-**Version:** 1.3.1
+**Version:** 1.3.2
 
 ## Funktionen
 
@@ -31,12 +31,12 @@ Voraussetzung: frisch installiertes **Raspberry Pi OS** (Bookworm oder neuer, Li
 
 1. ZIP auf den Pi kopieren (vom PC aus, `<benutzer>` und `<IP-des-Pi>` ersetzen):
    ```bash
-   scp Laser-Dashboard-MK1-v1.3.1.zip <benutzer>@<IP-des-Pi>:~
+   scp Laser-Dashboard-MK1-v1.3.2.zip <benutzer>@<IP-des-Pi>:~
    ```
 2. Auf dem Pi anmelden und entpacken:
    ```bash
    ssh <benutzer>@<IP-des-Pi>
-   unzip Laser-Dashboard-MK1-v1.3.1.zip
+   unzip Laser-Dashboard-MK1-v1.3.2.zip
    cd Laser-Dashboard-MK1
    ```
 3. Installieren:
@@ -47,6 +47,13 @@ Voraussetzung: frisch installiertes **Raspberry Pi OS** (Bookworm oder neuer, Li
 4. Im Browser öffnen: **`http://<IP-des-Pi>:8095`**
 
 Alternativ per Git: `git clone <repo-url> && cd Laser-Dashboard-MK1 && sudo bash install.sh`
+
+### Als App auf dem iPad/iPhone
+
+In Safari `http://<IP-des-Pi>:8095` öffnen → Teilen-Symbol → **Zum Home-Bildschirm**. Das Dashboard erscheint dann
+mit eigenem Logo als App „Laser MK1“ und öffnet im Vollbild ohne Adressleiste.
+War die Seite schon vorher auf dem Home-Bildschirm gespeichert, das alte Symbol löschen und neu hinzufügen –
+iOS übernimmt das Logo nur beim Hinzufügen.
 
 ## Erste Schritte
 

@@ -73,6 +73,33 @@ def favicon():
     return send_from_directory(app.static_folder, "favicon.svg", mimetype="image/svg+xml")
 
 
+# iOS fragt diese Adressen beim "Zum Home-Bildschirm" teils direkt ab
+@app.route("/apple-touch-icon.png")
+@app.route("/apple-touch-icon-precomposed.png")
+@app.route("/apple-touch-icon-180x180.png")
+@app.route("/apple-touch-icon-180x180-precomposed.png")
+def apple_touch_icon():
+    return send_from_directory(os.path.join(app.static_folder, "icons"), "apple-touch-icon.png", mimetype="image/png")
+
+
+@app.route("/manifest.webmanifest")
+def manifest():
+    v = __version__
+    data = {
+        "name": "Laser-Dashboard MK1", "short_name": "Laser MK1", "id": "/", "start_url": "/", "scope": "/",
+        "display": "standalone", "background_color": "#070a0d", "theme_color": "#0a0f13", "lang": "de",
+        "description": "Lasergravierer mit BirdView-Kamera steuern",
+        "icons": [
+            {"src": f"/static/icons/icon-192.png?v={v}", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": f"/static/icons/icon-512.png?v={v}", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": f"/static/icons/icon-maskable-512.png?v={v}", "sizes": "512x512", "type": "image/png",
+             "purpose": "maskable"},
+            {"src": f"/static/icons/apple-touch-icon.png?v={v}", "sizes": "180x180", "type": "image/png"},
+        ],
+    }
+    return Response(json.dumps(data, ensure_ascii=False), mimetype="application/manifest+json")
+
+
 # ---------------------------------------------------------------- Status / Konfiguration
 @app.route("/api/state")
 def api_state():

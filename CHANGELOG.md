@@ -1,5 +1,11 @@
 # Änderungen
 
+## v1.3.2 – 2026-12-12
+- App-Icon: Beim Speichern als Web-App („Zum Home-Bildschirm“ auf iPad/iPhone) erscheint jetzt das Laser-Dashboard-Logo
+  (PNG-Icons 152/167/180 px für iPadOS/iOS, 192/512 px und maskierbare Variante für Android/Chrome)
+- Web-App-Manifest (/manifest.webmanifest) mit Name „Laser MK1“, Vollbild-Modus und Farben
+- Favicon zusätzlich als PNG
+
 ## v1.3.1 – 2026-12-12
 - Materialtest: Vorschau zeigt jetzt das **Live-Bild** der Kamera statt eines Standbilds – auch während das Testmuster gelasert wird
 - Materialtest-Auswertung: Ausschnitt des Testmusters wird laufend aus dem Live-Bild aktualisiert (Markierung „● LIVE“)
