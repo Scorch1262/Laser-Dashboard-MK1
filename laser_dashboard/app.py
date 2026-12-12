@@ -10,9 +10,9 @@ import uuid
 
 from flask import Flask, Response, jsonify, render_template, request, send_file, send_from_directory
 
-from . import APP_NAME, __version__, gcode, render
+from . import APP_NAME, __version__, gcode, materialtest, render
 from .camera import Camera, list_video_devices
-from .config import (UPLOAD_DIR, Config, Profiles, delete_project, design_to_machine, list_projects,
+from .config import (DEFAULT_PARAMS, UPLOAD_DIR, Config, Profiles, delete_project, design_to_machine, list_projects,
                      load_project, load_workspace, machine_to_design, save_project, save_workspace)
 from .grbl import GrblController, list_serial_ports
 from .jobs import JobBuilder
@@ -438,16 +438,76 @@ def api_preview():
     return Response(png, mimetype="image/png", headers={"Cache-Control": "no-store"})
 
 
-@app.route("/api/testgrid", methods=["POST"])
-def api_testgrid():
+# ---------------------------------------------------------------- Materialtest
+def _mt_plan(p):
+    base = PROFILES.get(p.get("base_profile") or "") or {}
+    base_params = {k: base[k] for k in DEFAULT_PARAMS if k in base}
+    els, cells, meta = materialtest.build(p, base_params, render.default_font())
+    cfg = CFG.get()
+    bad = gcode.check_bounds(els, cfg)
+    meta["fits"] = not bad
+    meta["base_name"] = base.get("name", "")
+    meta["material"] = base.get("material", "")
+    ws = {"default_profile": p.get("base_profile") or "", "elements": els}
+    return ws, cells, meta
+
+
+@app.route("/api/materialtest/plan", methods=["POST"])
+def api_mt_plan():
     p = body()
-    font = render.default_font()
-    els = gcode.testgrid_elements(p, font)
-    for el in els:
-        if el.get("auto_width"):
-            el["w"] = round(el["h"] * render.measure(el), 2)
-            el.pop("auto_width", None)
-    return ok(elements=els)
+    ws, cells, meta = _mt_plan(p)
+    est = None
+    if meta["fits"] and p.get("estimate", True):
+        _, stats = _build(ws, "Materialtest")
+        est = stats["estimate_s"]
+    return ok(elements=ws["elements"], cells=cells, meta=meta, estimate_s=est)
+
+
+@app.route("/api/materialtest/frame", methods=["POST"])
+def api_mt_frame():
+    ws, _, meta = _mt_plan(body())
+    if not meta["fits"]:
+        raise ApiError("Testmuster passt nicht auf die Arbeitsfläche – Position oder Größe ändern")
+    lines, box = gcode.frame_gcode(ws, CFG.get(), LASER.s_max())
+    LASER.start_job(lines, "Rahmen Materialtest")
+    return ok(box=box)
+
+
+@app.route("/api/materialtest/start", methods=["POST"])
+def api_mt_start():
+    p = body()
+    ws, cells, meta = _mt_plan(p)
+    if not meta["fits"]:
+        raise ApiError("Testmuster passt nicht auf die Arbeitsfläche – Position oder Größe ändern")
+    if PREP["active"]:
+        raise ApiError("Ein Auftrag wird bereits vorbereitet")
+    LASER.require()
+    if LASER.busy():
+        raise ApiError("Es läuft bereits ein Auftrag")
+    title = (p.get("title") or meta["material"] or "Material").strip()
+    rec = materialtest.add({
+        "title": title, "base_profile": p.get("base_profile") or "", "base_name": meta["base_name"],
+        "operation": meta["operation"], "x_param": meta["x_param"], "y_param": meta["y_param"],
+        "x_values": meta["x_values"], "y_values": meta["y_values"], "fixed": meta["fixed"],
+        "cell_mm": meta["cell_mm"], "bbox": meta["bbox"], "request": p,
+        "cells": [[c["ci"], c["ri"], round(c["cx"], 2), round(c["cy"], 2)] for c in cells]})
+    name = f"Materialtest {title}"
+    PREP.update(active=True, name=name, since=time.time(), error="", cancel=False)
+    threading.Thread(target=_prepare_and_start, args=(ws, name), daemon=True, name="job-prep").start()
+    return ok(test=rec)
+
+
+@app.route("/api/materialtest/history")
+def api_mt_history():
+    return jsonify(materialtest.history())
+
+
+@app.route("/api/materialtest/<test_id>", methods=["POST", "DELETE"])
+def api_mt_update(test_id):
+    if request.method == "DELETE":
+        materialtest.delete(test_id)
+        return ok()
+    return ok(test=materialtest.update(test_id, body()))
 
 
 # ---------------------------------------------------------------- Kamera / Kalibrierung

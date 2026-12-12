@@ -44,7 +44,7 @@
       <div class="add-row">
         <button class="btn" id="add-text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>Text</button>
         <label class="btn" id="add-image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/></svg>Bild<input type="file" id="image-file" accept="image/*,.svg" hidden></label>
-        <button class="btn" id="add-grid"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4zM4 16h4v4H4zM10 16h4v4h-4zM16 16h4v4h-4z"/></svg>Testraster</button>
+        <button class="btn" id="add-grid" title="Öffnet Kalibrierung → Materialtest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4zM4 16h4v4H4zM10 16h4v4h-4zM16 16h4v4h-4z"/></svg>Materialtest</button>
         <button class="btn" id="add-rect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="6" width="16" height="12"/></svg>Rechteck</button>
         <button class="btn" id="add-ellipse"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg>Kreis</button>
         <button class="btn" id="btn-projects"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg>Projekte</button>
@@ -145,13 +145,17 @@
     <a class="btn" href="/api/profiles/export">Eigene exportieren</a>
     <label class="btn">Importieren<input type="file" id="prof-import" accept=".json" hidden></label>
   </div>
-  <div class="calib-hint" style="margin-bottom:6px">Mitgelieferte Profile sind Richtwerte für 5&nbsp;W optische Leistung bei korrektem Fokus. Material schwankt – mit dem <b>Testraster</b> die besten Werte ermitteln und als eigenes Profil speichern.</div>
+  <div class="calib-hint" style="margin-bottom:6px">Mitgelieferte Profile sind Richtwerte für 5&nbsp;W optische Leistung bei korrektem Fokus. Material schwankt – mit dem <b>Materialtest</b> (Reiter Kalibrierung) die besten Werte ermitteln und als eigenes Profil speichern.</div>
   <div id="prof-list"></div>
 </section>
 
 <!-- =========================================================== KALIBRIERUNG -->
 <section id="tab-calib" class="tab">
-  <div class="calib-grid">
+  <div class="subtabs">
+    <button class="btn on" data-calview="cam">📷 Kamera kalibrieren</button>
+    <button class="btn" data-calview="test">▦ Materialtest</button>
+  </div>
+  <div class="calib-grid" id="calib-cam">
     <div class="panel">
       <div class="panel-h"><span class="acc"></span>Kamera kalibrieren</div>
       <div class="panel-b steps">
@@ -188,6 +192,73 @@
       <div class="panel-h teal"><span class="acc"></span><span id="calib-view-title">Kamerabild (Rohbild)</span><span class="grow"></span>
         <button class="btn sm" id="cal-view-raw">Rohbild</button><button class="btn sm" id="cal-view-bird">Entzerrt</button></div>
       <div class="panel-b"><div id="calib-wrap"><img id="calib-img" alt=""></div></div>
+    </div>
+  </div>
+  <div class="calib-grid hidden" id="calib-test">
+    <div class="panel">
+      <div class="panel-h"><span class="acc"></span>Testmuster einrichten</div>
+      <div class="panel-b" style="display:flex;flex-direction:column;gap:10px">
+        <div class="small muted">Das Testmuster probiert zwei Einstellungen gegeneinander durch – z. B. Leistung in den Spalten und Geschwindigkeit in den Zeilen. Danach das beste Feld anklicken und als eigenes Profil speichern.</div>
+        <label class="f">Material / Ausgangsprofil<select id="mt-base"></select></label>
+        <div class="grid2">
+          <label class="f">Vorgang<select id="mt-op"><option value="gravur">Gravur (Fläche)</option><option value="schnitt">Schnitt (Kontur)</option></select></label>
+          <label class="f">Titel / Beschriftung<input type="text" id="mt-title"></label>
+        </div>
+        <div class="props-sec">Spalten →</div>
+        <div class="mt-axis">
+          <select id="mt-xp"></select>
+          <label class="f">von<input type="number" id="mt-xmin" step="any"></label>
+          <label class="f">bis<input type="number" id="mt-xmax" step="any"></label>
+          <label class="f">Anzahl<input type="number" id="mt-xn" min="1" max="10" step="1"></label>
+        </div>
+        <div class="props-sec">Zeilen ↓</div>
+        <div class="mt-axis">
+          <select id="mt-yp"></select>
+          <label class="f">von<input type="number" id="mt-ymin" step="any"></label>
+          <label class="f">bis<input type="number" id="mt-ymax" step="any"></label>
+          <label class="f">Anzahl<input type="number" id="mt-yn" min="1" max="10" step="1"></label>
+        </div>
+        <div class="props-sec">Feste Werte</div>
+        <div class="grid3" id="mt-fixed">
+          <label class="f">Leistung %<input type="number" data-fixed="power" step="1"></label>
+          <label class="f">mm/min<input type="number" data-fixed="speed" step="50"></label>
+          <label class="f">Durchgänge<input type="number" data-fixed="passes" step="1"></label>
+          <label class="f">Linien/mm<input type="number" data-fixed="lines_per_mm" step="0.5"></label>
+          <label class="f">Feld mm<input type="number" id="mt-cell" step="0.5" min="2"></label>
+          <label class="f">Abstand mm<input type="number" id="mt-gap" step="0.5" min="0.5"></label>
+        </div>
+        <div class="props-sec">Beschriftung</div>
+        <label class="chk"><input type="checkbox" id="mt-labels" checked>Werte und Titel mitlasern</label>
+        <div class="grid3">
+          <label class="f">Schrift mm<input type="number" id="mt-lh" step="0.2" min="1.2"></label>
+          <label class="f">Leistung %<input type="number" id="mt-lp" step="1"></label>
+          <label class="f">mm/min<input type="number" id="mt-ls" step="100"></label>
+        </div>
+        <div class="props-sec">Position (oben links, mm)</div>
+        <div class="row">
+          <label class="f" style="width:80px">X<input type="number" id="mt-x" step="0.5"></label>
+          <label class="f" style="width:80px">Y<input type="number" id="mt-y" step="0.5"></label>
+          <button class="btn sm" id="mt-center" style="align-self:flex-end">Mittig</button>
+          <button class="btn sm" id="mt-athead" style="align-self:flex-end">Am Laserkopf</button>
+        </div>
+        <div class="help">Oder im Kamerabild rechts auf die gewünschte Stelle klicken.</div>
+        <div id="mt-info" class="small"></div>
+        <div class="grid2">
+          <button class="btn" id="mt-frame">▢ Rahmen</button>
+          <button class="btn" id="mt-toworkspace" title="Testmuster als Elemente auf die Arbeitsfläche legen">→ Arbeitsfläche</button>
+        </div>
+        <button class="btn primary big" id="mt-start">▶ TESTMUSTER LASERN</button>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:12px;min-width:0">
+      <div class="panel">
+        <div class="panel-h teal"><span class="acc"></span>Vorschau auf dem Kamerabild<span class="grow"></span><button class="btn sm" id="mt-refresh">⟳ Bild</button></div>
+        <div class="panel-b"><div id="mt-stage"><img id="mt-img" alt=""><svg id="mt-svg"></svg></div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-h"><span class="acc"></span>Ergebnis auswerten<span class="grow"></span><select id="mt-hist" style="width:auto;max-width:60%"></select></div>
+        <div class="panel-b" id="mt-result"><div class="muted small">Noch kein Materialtest gelasert.</div></div>
+      </div>
     </div>
   </div>
 </section>

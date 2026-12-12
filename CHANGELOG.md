@@ -1,5 +1,17 @@
 # Änderungen
 
+## v1.3.0 – 2026-12-12
+- Neuer Bereich **Kalibrierung → Materialtest**: Testmuster, das zwei Einstellungen gegeneinander durchprobiert
+  (Spalten × Zeilen frei wählbar aus Leistung, Geschwindigkeit, Durchgänge, Linien/mm; bis 10 × 10 Felder)
+- Werte werden aus dem gewählten Material-Profil sinnvoll vorgeschlagen (Gravur: Leistung × Geschwindigkeit,
+  Schnitt: Durchgänge × Geschwindigkeit), feste Werte und Beschriftung einstellbar
+- Vorschau des Testmusters auf dem Kamerabild mit Größe und Dauer, Platzieren per Klick ins Bild, „Mittig“ oder „Am Laserkopf“
+- Rahmen abfahren, direkt lasern oder als Elemente auf die Arbeitsfläche legen
+- Auswertung: Kamerabild des gelaserten Testmusters und Wertetabelle, bestes Feld per Klick wählen,
+  merken, Notiz speichern und direkt als eigenes Profil speichern
+- Verlauf aller Materialtests (data/materialtests.json), Einstellungen eines alten Tests wiederverwenden
+- Der Knopf „Testraster“ auf der Arbeitsfläche öffnet jetzt den Materialtest
+
 ## v1.2.0 – 2026-12-12
 - Neue Profilgruppe „3D-Druck (PLA)“: 15 Profile für PLA in Schwarz, Dunkelgrau, Braun/Holz, Rot, Orange, Gelb, Grün, Grau/Silber, Blau, Weiß, Natur/Transparent, Silk, Nachleuchtend, zweifarbig (Deckschicht abtragen) und Schnitt dünner schwarzer Teile
 - Laser-Verbindung: automatisches Neuverbinden nach Abbruch (USB-Aussetzer, Kabel, Neustart der Steuerung), Erkennung einer nicht mehr antwortenden Steuerung, Wechsel des Anschlusses (ttyUSB0 → ttyUSB1) wird erkannt

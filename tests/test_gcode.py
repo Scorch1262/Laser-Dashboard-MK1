@@ -67,9 +67,25 @@ def test_job_builder_process():
     b.shutdown()
 
 
+def test_materialtest():
+    from laser_dashboard import materialtest
+    els, cells, meta = materialtest.build({"x_param": "power", "x_min": 10, "x_max": 50, "x_count": 5,
+                                          "y_param": "speed", "y_min": 1000, "y_max": 4000, "y_count": 4,
+                                          "title": "Test", "x": 5, "y": 5}, {}, render.default_font())
+    assert len(cells) == 20 and meta["x_values"] == [10, 20, 30, 40, 50]
+    assert cells[-1]["params"]["power"] == 50 and cells[-1]["params"]["speed"] == 4000
+    lines, stats = gcode.build_job({"elements": els, "default_profile": ""}, Config().get(), Profiles(), 1000)
+    assert stats["lines"] > 100
+    assert materialtest.make_values("passes", 1, 4, 8) == [1, 2, 3, 4]
+    rec = materialtest.add({"title": "T", "x_values": [1], "y_values": [2]})
+    materialtest.update(rec["id"], {"best": [0, 0]})
+    assert materialtest.history()[0]["best"] == [0, 0]
+
+
 if __name__ == "__main__":
     test_build_job()
     test_out_of_bounds()
     test_profiles_valid()
     test_job_builder_process()
+    test_materialtest()
     print("Alle Tests bestanden")

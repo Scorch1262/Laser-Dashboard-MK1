@@ -6,7 +6,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 
 ![Oberfläche](docs/screenshot.png)
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 
 ## Funktionen
 
@@ -16,7 +16,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 - **Gravur** (Schwellwert, Dithering für Fotos, Graustufen) und **Schnitt** (automatische Konturerkennung)
 - **54 fertige Materialprofile** für 5-W-Diodenlaser: **PLA aus dem 3D-Drucker in allen gängigen Farben**, Holz, Sperrholz, MDF, Papier, Karton, Leder, Filz, Kork, Schiefer, Fliese, Glas, eloxiertes Alu, Edelstahl mit Markierspray, schwarzes Acryl, Lebensmittel …
 - **Eigene Profile** anlegen, Vorlagen kopieren und anpassen, exportieren/importieren
-- **Material-Testraster** (Leistung × Geschwindigkeit) zum Ermitteln der besten Werte
+- **Materialtest** in der Kalibrierung: Testmuster mit zwei frei wählbaren Einstellungen, Auswertung im Kamerabild, bestes Feld direkt als Profil speichern
 - Jedes Element kann ein eigenes Profil oder eigene Werte haben (z. B. Text gravieren, Umriss ausschneiden)
 - **Maschinensteuerung:** Verbinden, Status, Verfahren, Referenzfahrt, Nullpunkt, „Kopf hierhin“ per Klick, Rahmen abfahren
 - **Aufträge:** Zeitschätzung, Start, Pause, Weiter, Not-Stopp, Fortschritt mit Restzeit, G-Code speichern/laden
@@ -31,12 +31,12 @@ Voraussetzung: frisch installiertes **Raspberry Pi OS** (Bookworm oder neuer, Li
 
 1. ZIP auf den Pi kopieren (vom PC aus, `<benutzer>` und `<IP-des-Pi>` ersetzen):
    ```bash
-   scp Laser-Dashboard-MK1-v1.2.0.zip <benutzer>@<IP-des-Pi>:~
+   scp Laser-Dashboard-MK1-v1.3.0.zip <benutzer>@<IP-des-Pi>:~
    ```
 2. Auf dem Pi anmelden und entpacken:
    ```bash
    ssh <benutzer>@<IP-des-Pi>
-   unzip Laser-Dashboard-MK1-v1.2.0.zip
+   unzip Laser-Dashboard-MK1-v1.3.0.zip
    cd Laser-Dashboard-MK1
    ```
 3. Installieren:
@@ -88,9 +88,13 @@ Unter **Einstellungen → Software-Update** prüft das Programm, ob im GitHub-Re
 Die mitgelieferten Profile sind **Richtwerte** für 5 W optische Leistung (455 nm) bei korrektem Fokus.
 Holz, Leder usw. schwanken stark – deshalb:
 
-1. **Testraster** auf ein Reststück des Materials legen und lasern
-2. Das beste Feld ablesen (Spalte = Leistung %, Zeile = mm/min)
-3. Im Reiter **Profile** eine passende Vorlage über **Kopieren & anpassen** als eigenes Profil speichern
+1. **Kalibrierung → Materialtest** öffnen und das Material (Ausgangsprofil) wählen – die Testwerte werden passend vorgeschlagen
+2. Festlegen, was durchprobiert wird: Spalten und Zeilen aus Leistung, Geschwindigkeit, Durchgänge oder Linien/mm
+   (z. B. Gravur: Leistung × Geschwindigkeit, Schnitt: Durchgänge × Geschwindigkeit)
+3. Reststück einlegen, Testmuster im Kamerabild platzieren (Klick ins Bild), **Rahmen** prüfen, **Testmuster lasern**
+4. Unter **Ergebnis auswerten** das beste Feld im Kamerabild oder in der Tabelle anklicken → **Als eigenes Profil speichern**
+
+Alle Tests bleiben im Verlauf (mit Notiz und „bestem Feld“) und lassen sich mit denselben Einstellungen wiederholen.
 
 Eigene Profile liegen in `data/profile_eigene.json` und bleiben bei Updates erhalten.
 
@@ -105,7 +109,7 @@ und warmen Farben aufgenommen und von hellen und blauen zurückgeworfen.
 
 Tipps: PLA schmilzt früh – lieber schneller und schwächer anfangen. Für helle Teile entweder zweifarbig drucken
 (dunkle Deckschicht, Profil „PLA zweifarbig“) oder die Oberfläche vorher mit Markierfarbe beschichten.
-Die Werte sind Richtwerte, Filamente unterscheiden sich je nach Hersteller – das Testraster hilft beim Feinjustieren.
+Die Werte sind Richtwerte, Filamente unterscheiden sich je nach Hersteller – der Materialtest hilft beim Feinjustieren.
 
 **Nicht lasern:** PVC, Vinyl, Kunstleder, Polycarbonat, ABS-Folien und alles Chlorhaltige (giftige, ätzende Gase).
 Klares Glas und transparentes Acryl lassen sich mit blauem Diodenlaser nicht direkt bearbeiten.
@@ -129,10 +133,11 @@ Laser-Dashboard-MK1/
 │   ├── grbl.py                  GRBL-Steuerung (Streaming, Status, Echtzeitbefehle)
 │   ├── camera.py                BirdView-Kamera, Entzerrung
 │   ├── render.py                Text/Bild/Form → Rasterbild, Vorschau, Konturen
-│   ├── gcode.py                 G-Code (Gravur, Schnitt, Rahmen, Kalibriermarken, Testraster)
+│   ├── gcode.py                 G-Code (Gravur, Schnitt, Rahmen, Kalibriermarken)
 │   ├── config.py                Einstellungen, Profile, Projekte
 │   ├── updater.py               Software-Update aus dem GitHub-Repo
 │   ├── jobs.py                  G-Code-Berechnung im eigenen Prozess
+│   ├── materialtest.py          Testmuster und Verlauf der Materialtests
 │   ├── sysinfo.py               Pi-Zustand (Unterspannung, Temperatur)
 │   ├── profiles_builtin.json    Mitgelieferte Materialprofile
 │   ├── templates/index.html

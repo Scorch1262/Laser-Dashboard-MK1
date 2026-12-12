@@ -110,7 +110,7 @@ function showTab(t) {
   $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + t));
   updateCam();
   if (t === "profiles") renderProfiles();
-  if (t === "calib") openCalib();
+  if (t === "calib") calibMode(S.calibMode || "cam");
   if (t === "settings") { renderSettings(); loadUpdate(); }
   if (t === "console") renderConsole(true);
 }
@@ -791,30 +791,292 @@ function editProfile(p) {
   modal(p.id && !p.builtin ? "Profil bearbeiten" : "Neues Profil", body, [save]);
 }
 
-// ===================================================================== Testraster
-$("#add-grid").onclick = () => {
-  const f = {};
-  const t = (k, label, val) => lab(label, f[k] = h("input", { type: "text", value: val }));
-  const n = (k, label, val, step = "1") => lab(label, f[k] = h("input", { type: "number", step, value: val }));
-  f.operation = h("select", {}, h("option", { value: "gravur" }, "Gravur"), h("option", { value: "schnitt" }, "Schnitt"));
-  modal("Material-Testraster", [
-    h("div", { class: "small muted" }, "Erzeugt kleine Felder mit verschiedenen Leistungen (Spalten) und Geschwindigkeiten (Zeilen). Danach auf der Kamera positionieren und lasern. Das beste Feld als eigenes Profil speichern."),
-    lab("Vorgang", f.operation),
-    t("powers", "Leistungen % (Komma-getrennt)", "20, 40, 60, 80, 100"),
-    t("speeds", "Geschwindigkeiten mm/min (Komma-getrennt)", "500, 1000, 2000, 3000, 4000"),
-    h("div", { class: "grid3" }, n("cell_mm", "Feld mm", 5, "0.5"), n("gap_mm", "Abstand mm", 2, "0.5"), n("lines_per_mm", "Linien/mm", 10)),
-    h("div", { class: "grid3" }, n("passes", "Durchgänge", 1), n("label_power", "Schrift %", 40), n("label_speed", "Schrift mm/min", 2000, "100")),
-  ], [h("button", { class: "btn primary", onclick: () => act(async () => {
-    const list = s => s.split(/[,; ]+/).map(Number).filter(x => !isNaN(x) && x > 0);
-    const p = { operation: f.operation.value, powers: list(f.powers.value), speeds: list(f.speeds.value) };
-    for (const k of ["cell_mm", "gap_mm", "lines_per_mm", "passes", "label_power", "label_speed"]) p[k] = parseFloat(f[k].value);
-    p.x = 5; p.y = 5;
-    const j = await api("/api/testgrid", p);
-    j.elements.forEach(el => S.ws.elements.push({ id: uid(), visible: true, lock_aspect: true, operation: "", ...el }));
-    closeModal(); select(S.ws.elements[S.ws.elements.length - 1].id); saveWs();
-    toast("Testraster angelegt – als Gruppe verschiebbar");
-  }) }, "Auf Arbeitsfläche legen")]);
+// ===================================================================== Materialtest (Kalibrierung)
+const MTP = {
+  power: { label: "Leistung", unit: "%" }, speed: { label: "Geschwindigkeit", unit: "mm/min" },
+  passes: { label: "Durchgänge", unit: "×" }, lines_per_mm: { label: "Linien/mm", unit: "L/mm" },
 };
+const MT = { plan: null, hist: [], cur: null, sel: null, inited: false, req: 0 };
+const rnd = (v, step) => Math.round(v / step) * step;
+
+$("#add-grid").onclick = () => { showTab("calib"); calibMode("test"); };
+$$("[data-calview]").forEach(b => b.onclick = () => calibMode(b.dataset.calview));
+function calibMode(m) {
+  S.calibMode = m;
+  $$("[data-calview]").forEach(b => b.classList.toggle("on", b.dataset.calview === m));
+  $("#calib-cam").classList.toggle("hidden", m !== "cam");
+  $("#calib-test").classList.toggle("hidden", m !== "test");
+  if (m === "test") openMaterialTest(); else openCalib();
+}
+
+function mtDefaults(p) {
+  p = { ...DEF, ...(p || {}) };
+  const cut = p.operation === "schnitt";
+  const labelProf = S.profiles.find(x => x.material === p.material && x.operation === "gravur") || (cut ? null : p);
+  const v = {
+    op: p.operation, title: (p.name || p.material || "Material").split(" – ")[0].replace(/\s*\(eigen\)$/, ""),
+    fixed: { power: p.power, speed: p.speed, passes: p.passes, lines_per_mm: p.lines_per_mm },
+    cell: cut ? 8 : 6, gap: cut ? 3 : 2, lh: 2.2,
+    lp: labelProf ? labelProf.power : 40, ls: labelProf ? labelProf.speed : 2000,
+  };
+  if (cut) {
+    Object.assign(v, { xp: "passes", xmin: 1, xmax: Math.max(3, p.passes + 2), xn: Math.max(3, p.passes + 2),
+      yp: "speed", ymin: rnd(p.speed * 0.6, 10), ymax: rnd(p.speed * 1.4, 10), yn: 4 });
+  } else {
+    Object.assign(v, { xp: "power", xmin: clamp(rnd(p.power * 0.4, 1), 1, 100), xmax: clamp(rnd(p.power * 1.6, 1), 1, 100), xn: 5,
+      yp: "speed", ymin: Math.max(100, rnd(p.speed * 0.5, 50)), ymax: rnd(p.speed * 1.5, 50), yn: 5 });
+  }
+  return v;
+}
+function mtFill(v) {
+  $("#mt-op").value = v.op; $("#mt-title").value = v.title;
+  $("#mt-xp").value = v.xp; $("#mt-xmin").value = v.xmin; $("#mt-xmax").value = v.xmax; $("#mt-xn").value = v.xn;
+  $("#mt-yp").value = v.yp; $("#mt-ymin").value = v.ymin; $("#mt-ymax").value = v.ymax; $("#mt-yn").value = v.yn;
+  for (const inp of $$("[data-fixed]")) inp.value = v.fixed[inp.dataset.fixed];
+  $("#mt-cell").value = v.cell; $("#mt-gap").value = v.gap;
+  $("#mt-lh").value = v.lh; $("#mt-lp").value = v.lp; $("#mt-ls").value = v.ls;
+  mtAxisState();
+}
+function mtAxisState() {
+  const used = [$("#mt-xp").value, $("#mt-yp").value];
+  for (const inp of $$("[data-fixed]")) {
+    const on = used.includes(inp.dataset.fixed);
+    inp.disabled = on; inp.title = on ? "wird im Testmuster variiert" : "";
+  }
+}
+function mtRead() {
+  const num = id => parseFloat($(id).value);
+  const fixed = {};
+  for (const inp of $$("[data-fixed]")) if (!inp.disabled && inp.value !== "") fixed[inp.dataset.fixed] = parseFloat(inp.value);
+  return {
+    base_profile: $("#mt-base").value, operation: $("#mt-op").value, title: $("#mt-title").value.trim(),
+    x_param: $("#mt-xp").value, x_min: num("#mt-xmin"), x_max: num("#mt-xmax"), x_count: num("#mt-xn"),
+    y_param: $("#mt-yp").value, y_min: num("#mt-ymin"), y_max: num("#mt-ymax"), y_count: num("#mt-yn"),
+    fixed, cell_mm: num("#mt-cell"), gap_mm: num("#mt-gap"), labels: $("#mt-labels").checked,
+    label_h: num("#mt-lh"), label_power: num("#mt-lp"), label_speed: num("#mt-ls"),
+    x: num("#mt-x"), y: num("#mt-y"),
+  };
+}
+
+async function openMaterialTest() {
+  if (!MT.inited) {
+    MT.inited = true;
+    const short = { power: "Leistung %", speed: "Geschw. mm/min", passes: "Durchgänge", lines_per_mm: "Linien/mm" };
+    const opts = Object.entries(MTP).map(([k]) => h("option", { value: k }, short[k]));
+    $("#mt-xp").append(...opts.map(o => o.cloneNode(true)));
+    $("#mt-yp").append(...opts);
+    $("#mt-x").value = 10; $("#mt-y").value = 10;
+    $("#mt-base").onchange = () => { mtFill(mtDefaults(S.profiles.find(p => p.id === $("#mt-base").value))); mtPlanSoon(); };
+    $("#mt-op").onchange = () => {
+      const base = { ...S.profiles.find(p => p.id === $("#mt-base").value), operation: $("#mt-op").value };
+      const keep = { title: $("#mt-title").value };
+      mtFill({ ...mtDefaults(base), ...keep }); mtPlanSoon();
+    };
+    for (const id of ["#mt-xp", "#mt-yp"]) $(id).addEventListener("change", e => {
+      if ($("#mt-xp").value === $("#mt-yp").value) toast("Spalten und Zeilen brauchen zwei verschiedene Einstellungen", "warn");
+      // sinnvolle Bereiche für die neue Einstellung vorschlagen
+      const ax = id === "#mt-xp" ? "x" : "y", prm = e.target.value;
+      const base = { ...DEF, ...(S.profiles.find(p => p.id === $("#mt-base").value) || {}) };
+      const rng = { power: [rnd(base.power * 0.5, 1), Math.min(100, rnd(base.power * 1.5, 1)), 5],
+        speed: [Math.max(100, rnd(base.speed * 0.5, 50)), rnd(base.speed * 1.5, 50), 5],
+        passes: [1, Math.max(3, base.passes + 2), Math.max(3, base.passes + 2)], lines_per_mm: [5, 15, 5] }[prm];
+      $(`#mt-${ax}min`).value = rng[0]; $(`#mt-${ax}max`).value = rng[1]; $(`#mt-${ax}n`).value = rng[2];
+      mtAxisState();
+    });
+    const inSetup = e => !e.target.closest("#mt-result") && e.target.id !== "mt-hist";
+    $("#calib-test").addEventListener("input", e => { if (inSetup(e)) mtPlanSoon(); });
+    $("#calib-test").addEventListener("change", e => { if (inSetup(e) && !["mt-base", "mt-op"].includes(e.target.id)) mtPlanSoon(); });
+    const def = S.profiles.find(p => p.id === S.ws.default_profile) || S.profiles[0];
+    const sel = $("#mt-base"); sel.innerHTML = ""; sel.append(...profileOptions(def.id, false));
+    mtFill(mtDefaults(def));
+  }
+  const W_ = W(), H_ = H();
+  $("#mt-stage").style.aspectRatio = `${W_} / ${H_}`;
+  $("#mt-stage").style.width = `min(100%, ${Math.round(62 * W_ / H_)}vh)`;
+  $("#mt-svg").setAttribute("viewBox", `0 0 ${W_} ${H_}`);
+  $("#mt-svg").setAttribute("preserveAspectRatio", "none");
+  $("#mt-img").src = "/camera/birdview.jpg?t=" + Date.now();
+  mtPlan();
+  mtLoadHistory();
+}
+$("#mt-refresh").onclick = () => { $("#mt-img").src = "/camera/birdview.jpg?t=" + Date.now(); };
+
+async function mtPlan() {
+  const id = ++MT.req;
+  try {
+    const j = await api("/api/materialtest/plan", mtRead(), undefined, 120000);
+    if (id !== MT.req) return;
+    MT.plan = j;
+    const m = j.meta;
+    $("#mt-info").innerHTML =
+      `${m.x_values.length} × ${m.y_values.length} Felder · Größe <b>${m.size_mm[0]} × ${m.size_mm[1]} mm</b>` +
+      (m.fits ? (j.estimate_s != null ? ` · Dauer ca. <b>${fmtTime(j.estimate_s)}</b>` : "") :
+        ` · <span style="color:var(--red)">passt nicht auf die Arbeitsfläche (${W()} × ${H()} mm)</span>`) +
+      `<br><span class="mono muted">→ ${m.x_values.join(" · ")} ${MTP[m.x_param].unit}<br>↓ ${m.y_values.join(" · ")} ${MTP[m.y_param].unit}</span>`;
+    $("#mt-start").disabled = !m.fits;
+    mtDraw();
+  } catch (e) {
+    if (id === MT.req) { $("#mt-info").innerHTML = `<span style="color:var(--red)">${e.message}</span>`; MT.plan = null; mtDraw(); }
+  }
+}
+const mtPlanSoon = debounce(mtPlan, 450);
+
+function mtDraw() {
+  const svg = $("#mt-svg"), p = MT.plan;
+  let s = `<rect x="0" y="0" width="${W()}" height="${H()}" fill="none" stroke="rgba(45,212,191,.4)" stroke-width="0.3"/>`;
+  if (p) {
+    const [x0, y0, x1, y1] = p.meta.bbox, cut = p.meta.operation === "schnitt";
+    s += `<rect x="${x0 - 1}" y="${y0 - 1}" width="${x1 - x0 + 2}" height="${y1 - y0 + 2}" fill="rgba(0,0,0,.25)" stroke="${p.meta.fits ? "#2dd4bf" : "#ff4d4f"}" stroke-width="0.35" stroke-dasharray="1.5 1"/>`;
+    for (const el of p.elements) {
+      if (el.role === "cell") {
+        s += cut
+          ? `<rect x="${el.cx - el.w / 2}" y="${el.cy - el.h / 2}" width="${el.w}" height="${el.h}" fill="none" stroke="#2dd4bf" stroke-width="0.35"/>`
+          : `<rect x="${el.cx - el.w / 2}" y="${el.cy - el.h / 2}" width="${el.w}" height="${el.h}" fill="#ffb000" fill-opacity="${0.25 + 0.65 * (el.override.power / 100)}"/>`;
+      } else if (el.type === "text") {
+        const t = el.text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+        s += `<text x="${el.cx}" y="${el.cy + el.h * 0.36}" font-size="${el.h}" text-anchor="middle" fill="#ffb000" font-family="DejaVu Sans, sans-serif" font-weight="700" textLength="${el.w}" lengthAdjust="spacingAndGlyphs">${t}</text>`;
+      }
+    }
+  }
+  const st = S.state;
+  if (st && st.laser.connected) {
+    const [hx, hy] = st.laser.head_design;
+    s += `<path d="M${hx - 3} ${hy}H${hx + 3}M${hx} ${hy - 3}V${hy + 3}" stroke="#ff4d4f" stroke-width="0.5"/>`;
+  }
+  svg.innerHTML = s;
+}
+$("#mt-stage").addEventListener("click", e => {
+  const r = e.currentTarget.getBoundingClientRect();
+  $("#mt-x").value = r2((e.clientX - r.left) / r.width * W());
+  $("#mt-y").value = r2((e.clientY - r.top) / r.height * H());
+  mtPlan();
+});
+$("#mt-center").onclick = () => {
+  if (!MT.plan) return;
+  const [w, hh] = MT.plan.meta.size_mm;
+  $("#mt-x").value = r2(Math.max(0, (W() - w) / 2)); $("#mt-y").value = r2(Math.max(0, (H() - hh) / 2)); mtPlan();
+};
+$("#mt-athead").onclick = () => {
+  if (!S.state || !S.state.laser.connected) { toast("Laser ist nicht verbunden", "warn"); return; }
+  const [x, y] = S.state.laser.head_design;
+  $("#mt-x").value = r2(x); $("#mt-y").value = r2(y); mtPlan();
+};
+$("#mt-frame").onclick = () => act(async () => { await api("/api/materialtest/frame", mtRead()); toast("Rahmen wird abgefahren"); });
+$("#mt-toworkspace").onclick = () => {
+  if (!MT.plan) return;
+  const gid = "materialtest-" + uid();
+  for (const el of MT.plan.elements) S.ws.elements.push({ ...JSON.parse(JSON.stringify(el)), id: uid(), group: gid, visible: true, lock_aspect: true, operation: "" });
+  saveWs(); showTab("work"); select(S.ws.elements[S.ws.elements.length - 1].id);
+  toast("Testmuster liegt auf der Arbeitsfläche – als Gruppe verschiebbar");
+};
+$("#mt-start").onclick = () => {
+  if (!MT.plan || !MT.plan.meta.fits) return;
+  const m = MT.plan.meta;
+  safetyDialog(`Testmuster lasern: ${$("#mt-title").value || "Material"}`, null, () => act(async () => {
+    const j = await api("/api/materialtest/start", mtRead());
+    toast("Testmuster wird gelasert – danach hier das beste Feld auswählen");
+    await mtLoadHistory(j.test.id);
+  }));
+  $("#modal-body").prepend(h("div", { class: "small", html:
+    `${m.x_values.length * m.y_values.length} Felder · ${m.size_mm[0]} × ${m.size_mm[1]} mm` +
+    (MT.plan.estimate_s != null ? ` · Dauer ca. <b>${fmtTime(MT.plan.estimate_s)}</b>` : "") }));
+};
+
+// ----- Ergebnis auswerten
+async function mtLoadHistory(selectId) {
+  MT.hist = await api("/api/materialtest/history");
+  const sel = $("#mt-hist"); sel.innerHTML = "";
+  if (!MT.hist.length) { sel.append(h("option", {}, "– keine Tests –")); mtRenderResult(null); return; }
+  for (const t of MT.hist) sel.append(h("option", { value: t.id }, `${t.date} · ${t.title} (${t.operation})${t.best ? " ★" : ""}`));
+  const id = selectId || (MT.cur && MT.hist.some(t => t.id === MT.cur.id) ? MT.cur.id : MT.hist[0].id);
+  sel.value = id;
+  MT.cur = MT.hist.find(t => t.id === id);
+  MT.sel = MT.cur && MT.cur.best ? [...MT.cur.best] : null;
+  mtRenderResult(MT.cur);
+}
+$("#mt-hist").onchange = e => { MT.cur = MT.hist.find(t => t.id === e.target.value); MT.sel = MT.cur && MT.cur.best ? [...MT.cur.best] : null; mtRenderResult(MT.cur); };
+
+function mtCellParams(t, ci, ri) {
+  return { ...t.fixed, [t.x_param]: t.x_values[ci], [t.y_param]: t.y_values[ri], operation: t.operation };
+}
+function mtRenderResult(t) {
+  const box = $("#mt-result"); box.innerHTML = "";
+  if (!t) { box.append(h("div", { class: "muted small" }, "Noch kein Materialtest gelasert.")); return; }
+  const pick = (ci, ri) => { MT.sel = [ci, ri]; mtRenderResult(t); };
+  const isSel = (ci, ri) => MT.sel && MT.sel[0] === ci && MT.sel[1] === ri;
+  const isBest = (ci, ri) => t.best && t.best[0] === ci && t.best[1] === ri;
+  // Werte-Tabelle in derselben Anordnung wie auf dem Material
+  const grid = h("div", { class: "mt-grid", style: `grid-template-columns: auto repeat(${t.x_values.length}, auto)` });
+  grid.append(h("div", { class: "hd" }, `↓ ${MTP[t.y_param].unit} / → ${MTP[t.x_param].unit}`));
+  t.x_values.forEach(v => grid.append(h("div", { class: "hd" }, String(v))));
+  t.y_values.forEach((yv, ri) => {
+    grid.append(h("div", { class: "hd" }, String(yv)));
+    t.x_values.forEach((xv, ci) => grid.append(h("div", {
+      class: "cell" + (isSel(ci, ri) ? " sel" : "") + (isBest(ci, ri) ? " best" : ""), onclick: () => pick(ci, ri),
+      title: `${MTP[t.x_param].label} ${xv} ${MTP[t.x_param].unit}, ${MTP[t.y_param].label} ${yv} ${MTP[t.y_param].unit}`,
+    }, `${xv}/${yv}`)));
+  });
+  // Kamerabild des Testbereichs – Felder direkt im Bild anklickbar
+  let cam = null;
+  if (S.state && S.state.calibrated && t.bbox && t.cells) {
+    const [x0, y0, x1, y1] = t.bbox, pad = 2, bw = x1 - x0 + 2 * pad, bh = y1 - y0 + 2 * pad;
+    const scale = Math.min(360 / bw, 300 / bh);
+    cam = h("div", { style: `position:relative;width:${bw * scale}px;height:${bh * scale}px;border:1px solid var(--line2);border-radius:4px;overflow:hidden;flex:none;` +
+      `background:#000 url('/camera/birdview.jpg?t=${Date.now()}') no-repeat;background-size:${W() * scale}px ${H() * scale}px;background-position:${-(x0 - pad) * scale}px ${-(y0 - pad) * scale}px` });
+    for (const [ci, ri, cx, cy] of t.cells) {
+      const c = t.cell_mm;
+      cam.append(h("div", { title: `${t.x_values[ci]} / ${t.y_values[ri]}`, onclick: () => pick(ci, ri),
+        style: `position:absolute;cursor:pointer;left:${(cx - c / 2 - x0 + pad) * scale}px;top:${(cy - c / 2 - y0 + pad) * scale}px;width:${c * scale}px;height:${c * scale}px;` +
+          `border:2px solid ${isSel(ci, ri) ? "#ffb000" : isBest(ci, ri) ? "#2dd4bf" : "rgba(255,255,255,.18)"};border-radius:2px` }));
+    }
+  }
+  box.append(h("div", { class: "small muted", style: "margin-bottom:8px" },
+    `${t.date} · Basis: ${t.base_name || "–"} · ${t.operation === "schnitt" ? "Schnitt" : "Gravur"} · feste Werte: ` +
+    Object.entries(t.fixed).filter(([k]) => MTP[k] && k !== t.x_param && k !== t.y_param).map(([k, v]) => `${MTP[k].label} ${v} ${MTP[k].unit}`).join(", ")));
+  box.append(h("div", { class: "row", style: "align-items:flex-start;gap:14px" }, cam,
+    h("div", { style: "overflow:auto;max-width:100%" }, grid)));
+  if (cam) box.append(h("div", { class: "help", style: "margin-top:6px" }, "Kamerabild aktualisiert sich beim Öffnen – Felder sind im Bild und in der Tabelle anklickbar."));
+  const note = h("textarea", { rows: 2, placeholder: "Notiz zum Ergebnis (z. B. „F3 sauber, F4 verbrannt“) …", value: t.note || "",
+    onchange: e => act(async () => { await api(`/api/materialtest/${t.id}`, { note: e.target.value }); t.note = e.target.value; }) });
+  box.append(h("div", { class: "sep" }));
+  if (MT.sel) {
+    const [ci, ri] = MT.sel, prm = mtCellParams(t, ci, ri);
+    box.append(h("div", { class: "row" },
+      h("span", { class: "mono", style: "color:var(--amber)" },
+        `Gewählt: ${MTP[t.x_param].label} ${t.x_values[ci]} ${MTP[t.x_param].unit} · ${MTP[t.y_param].label} ${t.y_values[ri]} ${MTP[t.y_param].unit}`),
+      h("span", { class: "grow" }),
+      h("button", { class: "btn sm", onclick: () => act(async () => {
+        await api(`/api/materialtest/${t.id}`, { best: [ci, ri] }); t.best = [ci, ri]; toast("Als bestes Feld gemerkt"); mtLoadHistory(t.id);
+      }) }, "★ Als bestes merken"),
+      h("button", { class: "btn sm primary", onclick: () => {
+        const base = S.profiles.find(p => p.id === t.base_profile) || {};
+        editProfile({ ...DEF, ...base, ...prm, id: null, builtin: false, dither: base.dither || "schwellwert",
+          name: `${t.title} – getestet`, material: base.material || t.title, kategorie: base.kategorie || "Eigene Profile",
+          hinweis: `Aus Materialtest vom ${t.date}${t.note ? ": " + t.note : ""}` });
+      } }, "Als eigenes Profil speichern")));
+  } else {
+    box.append(h("div", { class: "small muted" }, "Feld mit dem besten Ergebnis anklicken."));
+  }
+  box.append(note);
+  box.append(h("div", { class: "row", style: "margin-top:6px" },
+    h("button", { class: "btn sm", onclick: () => { mtFill({ ...mtDefaults(S.profiles.find(p => p.id === t.base_profile)), ...mtFromRequest(t) }); mtPlan(); toast("Einstellungen des Tests übernommen"); } }, "Einstellungen wiederverwenden"),
+    h("span", { class: "grow" }),
+    h("button", { class: "btn sm danger", onclick: () => act(async () => {
+      if (!confirm("Diesen Test aus dem Verlauf löschen?")) return;
+      await api(`/api/materialtest/${t.id}`, undefined, "DELETE"); MT.cur = null; mtLoadHistory();
+    }) }, "Test löschen")));
+}
+function mtFromRequest(t) {
+  const r = t.request || {};
+  if (r.base_profile) $("#mt-base").value = r.base_profile;
+  const o = { op: r.operation, title: r.title, xp: r.x_param, xmin: r.x_min, xmax: r.x_max, xn: r.x_count,
+    yp: r.y_param, ymin: r.y_min, ymax: r.y_max, yn: r.y_count, fixed: { ...t.fixed, ...(r.fixed || {}) },
+    cell: r.cell_mm, gap: r.gap_mm, lh: r.label_h, lp: r.label_power, ls: r.label_speed };
+  for (const k of Object.keys(o)) if (o[k] === undefined || o[k] === null || Number.isNaN(o[k])) delete o[k];
+  if (r.x != null) $("#mt-x").value = r.x;
+  if (r.y != null) $("#mt-y").value = r.y;
+  return o;
+}
 
 // ===================================================================== Projekte
 $("#btn-projects").onclick = async () => {

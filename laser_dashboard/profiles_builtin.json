@@ -1,5 +1,5 @@
 {
- "_info": "Mitgelieferte Richtwerte für 5-W-Diodenlaser (455 nm) bei korrektem Fokus. Werte mit dem Testraster am eigenen Material feinjustieren. Diese Datei wird bei Updates überschrieben – eigene Profile liegen in data/profile_eigene.json.",
+ "_info": "Mitgelieferte Richtwerte für 5-W-Diodenlaser (455 nm) bei korrektem Fokus. Werte mit dem Materialtest am eigenen Material feinjustieren. Diese Datei wird bei Updates überschrieben – eigene Profile liegen in data/profile_eigene.json.",
  "profiles": [
   {
    "id": "pappel-3-gravur",
