@@ -155,58 +155,73 @@ function drawGrid() {
   svg.innerHTML = s;
 }
 
-// Ein Bild-Element auf eine Quelle setzen; force = Stream neu aufbauen
-function setStream(img, base, force) {
-  if (!base) { if (img.dataset.base) { img.dataset.base = ""; img.removeAttribute("src"); } return; }
-  if (force || img.dataset.base !== base) {
-    img.dataset.base = base;
-    img.src = base + (base.endsWith(".mjpg") ? "?r=" + Date.now() : "");
+// Live-Bild als Folge von Einzelbildern (statt MJPEG-Dauerverbindung).
+// Grund: Safari/iPad-Web-Apps geben MJPEG-Verbindungen nach Aussetzern oft nicht frei; da Browser nur
+// ~6 Verbindungen je Server erlauben, kam dann keine Anfrage mehr durch (nur Neuladen half).
+// Jedes Einzelbild hat ein Zeitlimit – eine Verbindung kann so nie dauerhaft belegt bleiben.
+class CamFeed {
+  constructor(img, maxFps = 8) { this.img = img; this.maxFps = maxFps; this.on = false; this.timer = null; this.ctl = null; this.fid = null; this.url = null; this.fails = 0; this.lastOk = 0; }
+  start(force) {
+    if (this.on && !force) return;
+    if (this.on && force) { clearTimeout(this.timer); if (this.ctl) this.ctl.abort(); this.fid = null; }
+    this.on = true; this.gen = (this.gen || 0) + 1;
+    this.loop(this.gen);
+  }
+  stop() { this.on = false; clearTimeout(this.timer); if (this.ctl) this.ctl.abort(); this.ctl = null; }
+  async loop(gen) {
+    if (!this.on || gen !== this.gen) return;
+    const t0 = performance.now();
+    const ctl = this.ctl = new AbortController();
+    const tm = setTimeout(() => ctl.abort(), 4000);
+    try {
+      const q = this.fid !== null ? `after=${this.fid}&` : "";
+      const r = await fetch(`/camera/birdview.jpg?${q}t=${Date.now()}`, { signal: ctl.signal, cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const blob = await r.blob();
+      const fid = r.headers.get("X-Frame-Id");
+      if (fid !== this.fid || fid === "0") {
+        const url = URL.createObjectURL(blob), old = this.url;
+        this.img.src = url; this.url = url;
+        if (old) setTimeout(() => URL.revokeObjectURL(old), 2000);
+      }
+      this.fid = fid === "0" ? null : fid;
+      this.fails = 0; this.lastOk = Date.now();
+    } catch (e) {
+      this.fails++; this.fid = null;
+    } finally { clearTimeout(tm); }
+    if (!this.on || gen !== this.gen) return;
+    const minGap = 1000 / this.maxFps;
+    const wait = this.fails ? Math.min(3000, 400 * this.fails) : Math.max(20, minGap - (performance.now() - t0));
+    this.timer = setTimeout(() => this.loop(gen), wait);
   }
 }
+const feedWork = new CamFeed(camImg), feedMt = new CamFeed($("#mt-img"));
+// Sicherheitsnetz: liefert ein laufender Bildabruf 10 s nichts, neu anstoßen
+setInterval(() => {
+  if (document.hidden) return;
+  for (const f of [feedWork, feedMt]) if (f.on && Date.now() - f.lastOk > 10000) { f.lastOk = Date.now(); f.start(true); }
+}, 5000);
 function updateCam(force) {
-  // Kein Stream in versteckten Tabs: Browser erlauben nur ~6 Verbindungen je Server –
-  // mehrere offene Tabs mit Live-Bild würden sonst alle Anfragen blockieren.
+  // Kein Bildabruf in versteckten Tabs/Apps im Hintergrund
   const show = S.tab === "work" && S.camMode !== "off" && !document.hidden;
   camImg.classList.toggle("hidden", !show);
-  let want = "";
-  if (show && S.camMode === "live") want = "/camera/birdview.mjpg";
-  if (show && S.camMode === "still") want = camImg.dataset.still || ("/camera/birdview.jpg?t=" + Date.now());
-  setStream(camImg, want, force);
+  if (show && S.camMode === "live") feedWork.start(force); else feedWork.stop();
+  if (show && S.camMode === "still") {
+    if (!camImg.dataset.still || force) camImg.dataset.still = "/camera/birdview.jpg?t=" + Date.now();
+    if (camImg.getAttribute("src") !== camImg.dataset.still) camImg.src = camImg.dataset.still;
+  }
   // Materialtest: immer Live-Bild (auch während gelasert wird)
   const mtShow = S.tab === "calib" && S.calibMode === "test" && !document.hidden;
-  setStream($("#mt-img"), mtShow ? "/camera/birdview.mjpg" : "", force);
+  if (mtShow) feedMt.start(force); else feedMt.stop();
 }
-// Live-Bild selbst wiederherstellen (Netzwerk-Aussetzer, Server-Neustart, Tab im Hintergrund)
-for (const img of [camImg, $("#mt-img")]) {
-  let retry = null;
-  img.addEventListener("error", () => {
-    if (!img.dataset.base) return;
-    clearTimeout(retry);
-    retry = setTimeout(() => setStream(img, img.dataset.base, true), 2000);
-  });
-}
-document.addEventListener("visibilitychange", () => updateCam(!document.hidden));
-// Eingefrorenen Stream erkennen: alle 4 s ein Mini-Abbild vergleichen; 3× identisch -> neu verbinden
-const stallCv = document.createElement("canvas"); stallCv.width = 24; stallCv.height = 14;
-const stallCtx = stallCv.getContext("2d", { willReadFrequently: true });
-setInterval(() => {
-  for (const img of [camImg, $("#mt-img")]) {
-    if (!img.dataset.base || !img.dataset.base.endsWith(".mjpg") || !img.naturalWidth) continue;
-    if (!S.state || !S.state.camera.live) continue;
-    let sig = "";
-    try {
-      stallCtx.drawImage(img, 0, 0, 24, 14);
-      const d = stallCtx.getImageData(0, 0, 24, 14).data;
-      let a = 0, b = 0;
-      for (let i = 0; i < d.length; i += 4) { a = (a + d[i] + d[i + 1] * 3) % 1000003; b = (b * 31 + d[i + 2]) % 1000003; }
-      sig = a + ":" + b;
-    } catch (e) { continue; }
-    if (sig === img._sig) img._same = (img._same || 0) + 1; else { img._sig = sig; img._same = 0; }
-    if (img._same >= 3) { img._same = 0; setStream(img, img.dataset.base, true); }
-  }
-}, 4000);
+document.addEventListener("visibilitychange", () => {
+  updateCam(!document.hidden);
+  if (!document.hidden) pollNow();   // zurück aus dem Hintergrund (iPad-App): sofort neu abfragen
+});
+window.addEventListener("pageshow", () => { updateCam(true); pollNow(); });
+window.addEventListener("online", () => { updateCam(true); pollNow(); });
 $("#cam-mode").onchange = e => { S.camMode = e.target.value; camImg.dataset.still = ""; localStorage.setItem("camMode", S.camMode); updateCam(); };
-$("#cam-refresh").onclick = () => { camImg.dataset.still = "/camera/birdview.jpg?t=" + Date.now(); if (S.camMode === "still") updateCam(); };
+$("#cam-refresh").onclick = () => updateCam(true);
 $("#cam-opacity").oninput = e => { camImg.style.opacity = e.target.value; };
 $("#grid-toggle").onclick = e => { S.grid = !S.grid; e.target.classList.toggle("on", S.grid); drawGrid(); };
 $("#goto-toggle").onclick = e => { S.gotoMode = !S.gotoMode; e.target.classList.toggle("on", S.gotoMode); $("#tab-work").classList.toggle("stage-goto", S.gotoMode); };
@@ -702,9 +717,12 @@ function updateHead() {
 
 function pill(id, text, cls) { const p = $(id); p.textContent = text; p.className = "pill " + (cls || ""); }
 
+let pollTimer = null, polling = false;
+function pollNow() { if (!polling) { clearTimeout(pollTimer); poll(); } }
 async function poll() {
+  polling = true;
   try {
-    const st = await api("/api/state");
+    const st = await api("/api/state", undefined, undefined, 8000);
     const prevJob = S.state && S.state.laser.job;
     S.state = st;
     const L = st.laser, s = L.status, j = L.job;
@@ -760,16 +778,18 @@ async function poll() {
     if (prevJob && prevJob.active && !j.active) toast(`Auftrag ${labels[j.state] || j.state}: ${j.message}`, j.state === "fertig" ? "" : "warn");
     updateHead();
   } catch (e) {
-    pill("#pill-conn", "Dashboard nicht erreichbar", "bad");
+    pill("#pill-conn", "Dashboard: verbinde neu …", "bad");
     S.serverDown = true;
   }
-  setTimeout(poll, S.serverDown ? 2000 : 600);
+  polling = false;
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, S.serverDown ? 1500 : 600);
 }
 
 // ===================================================================== Konsole
 async function pollConsole() {
   try {
-    const lines = await api("/api/console?since=" + S.consoleSeq);
+    const lines = await api("/api/console?since=" + S.consoleSeq, undefined, undefined, 8000);
     if (lines.length) {
       S.consoleSeq = lines[lines.length - 1].n;
       S.consoleLines.push(...lines);

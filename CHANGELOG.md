@@ -1,5 +1,16 @@
 # Änderungen
 
+## v1.4.1 – 2026-12-12
+- Behoben: Verbindung zum Dashboard brach (vor allem auf iPad/Safari und als Home-Bildschirm-App) immer wieder ab
+  und kam erst nach Neuladen der Seite zurück. Ursache: Der MJPEG-Dauerstream des Live-Bilds wurde von WebKit nach
+  Aussetzern nicht freigegeben und belegte die wenigen erlaubten Verbindungen zum Server.
+- Live-Bild (Arbeitsfläche und Materialtest) wird jetzt als Folge von Einzelbildern geholt (bis 8 Bilder/s, jedes mit
+  Zeitlimit) – keine Dauerverbindung mehr; der Server wartet kurz auf das nächste Kamerabild, damit nichts doppelt übertragen wird
+- Server schließt tote Verbindungen (Tablet im Ruhezustand, WLAN weg) nach 20 s, statt Abläufe dauerhaft zu blockieren
+- Rückkehr aus dem Hintergrund/Ruhezustand: Status und Live-Bild werden sofort neu abgefragt; Statusabfragen mit kürzerem Zeitlimit
+- Anzeige „Dashboard: verbinde neu …“ während eines Aussetzers; erfolgreiche Anfragen werden nicht mehr ins Protokoll geschrieben
+- MJPEG-Stream (/camera/birdview.mjpg) bleibt für externe Programme erhalten, endet aber nach 10 Minuten und verbindet neu
+
 ## v1.4.0 – 2026-12-12
 - Neues Element **QR-Code** unter „Elemente hinzufügen“: wird automatisch aus dem eingegebenen Text oder Link erzeugt
   und bei jeder Eingabe sofort neu berechnet

@@ -285,9 +285,10 @@ class Camera:
         self._cache[kind] = (key, data)
         return data, fid
 
-    def mjpeg(self, kind):
+    def mjpeg(self, kind, max_seconds=600):
         last = -1
-        while True:
+        end = time.time() + max_seconds   # Stream endet regelmäßig, Client verbindet neu
+        while time.time() < end:
             data, fid = self.jpeg(kind)
             if fid != last or fid == 0:
                 last = fid

@@ -9,6 +9,7 @@ import time
 import uuid
 
 from flask import Flask, Response, jsonify, render_template, request, send_file, send_from_directory
+from werkzeug.serving import WSGIRequestHandler
 
 from . import APP_NAME, __version__, gcode, materialtest, render
 from .camera import Camera, list_video_devices
@@ -542,16 +543,28 @@ def api_mt_update(test_id):
 # ---------------------------------------------------------------- Kamera / Kalibrierung
 @app.route("/camera/<kind>.mjpg")
 def camera_stream(kind):
+    """MJPEG-Dauerstream (für externe Programme; die Weboberfläche nutzt Einzelbilder)."""
     kind = "raw" if kind == "raw" else "birdview"
-    return Response(CAMERA.mjpeg(kind), mimetype="multipart/x-mixed-replace; boundary=frame",
+    return Response(CAMERA.mjpeg(kind, max_seconds=600), mimetype="multipart/x-mixed-replace; boundary=frame",
                     headers={"Cache-Control": "no-store"})
 
 
 @app.route("/camera/<kind>.jpg")
 def camera_snapshot(kind):
+    """Einzelbild. Mit ?after=<Bildnummer> wird kurz (max. 1,5 s) auf ein neueres Bild gewartet –
+    so holt die Weboberfläche das Live-Bild Bild für Bild, ohne Dauerverbindung."""
     kind = "raw" if kind == "raw" else "birdview"
-    data, _ = CAMERA.jpeg(kind)
-    return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+    after = request.args.get("after", type=int)
+    data, fid = CAMERA.jpeg(kind)
+    if after is not None and fid and fid == after:
+        t0 = time.time()
+        while time.time() - t0 < 1.5:
+            time.sleep(0.03)
+            data, fid = CAMERA.jpeg(kind)
+            if fid != after:
+                break
+    return Response(data, mimetype="image/jpeg",
+                    headers={"Cache-Control": "no-store, max-age=0", "X-Frame-Id": str(fid)})
 
 
 @app.route("/api/calibration", methods=["POST", "DELETE"])
@@ -589,6 +602,16 @@ def api_calibration_marks():
 
 
 # ---------------------------------------------------------------- Start
+class _Handler(WSGIRequestHandler):
+    # Tote Verbindungen (Tablet im Ruhezustand, WLAN weg) nach 20 s schließen,
+    # statt einen Server-Thread für immer zu blockieren
+    timeout = 20
+
+    def log_request(self, code="-", size="-"):
+        if str(code).startswith(("4", "5")):
+            super().log_request(code, size)
+
+
 def main():
     cfg = CFG.get()
     LASER.log("sys", f"{APP_NAME} v{__version__} gestartet")
@@ -599,4 +622,4 @@ def main():
     threading.Thread(target=UPDATER.auto_check_loop, daemon=True).start()
     host, port = cfg["web"]["host"], int(cfg["web"]["port"])
     print(f"{APP_NAME} v{__version__} läuft auf http://{host}:{port}", flush=True)
-    app.run(host=host, port=port, threaded=True, debug=False, use_reloader=False)
+    app.run(host=host, port=port, threaded=True, debug=False, use_reloader=False, request_handler=_Handler)

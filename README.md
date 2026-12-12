@@ -6,7 +6,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 
 ![Oberfläche](docs/screenshot.png)
 
-**Version:** 1.4.0
+**Version:** 1.4.1
 
 ## Funktionen
 
@@ -32,12 +32,12 @@ Voraussetzung: frisch installiertes **Raspberry Pi OS** (Bookworm oder neuer, Li
 
 1. ZIP auf den Pi kopieren (vom PC aus, `<benutzer>` und `<IP-des-Pi>` ersetzen):
    ```bash
-   scp Laser-Dashboard-MK1-v1.4.0.zip <benutzer>@<IP-des-Pi>:~
+   scp Laser-Dashboard-MK1-v1.4.1.zip <benutzer>@<IP-des-Pi>:~
    ```
 2. Auf dem Pi anmelden und entpacken:
    ```bash
    ssh <benutzer>@<IP-des-Pi>
-   unzip Laser-Dashboard-MK1-v1.4.0.zip
+   unzip Laser-Dashboard-MK1-v1.4.1.zip
    cd Laser-Dashboard-MK1
    ```
 3. Installieren:
@@ -194,6 +194,9 @@ Alle Einstellungen stehen menschenlesbar in `data/config.json`.
   Weitere Hilfen: Laser und Pi nicht an derselben Steckdosenleiste wie starke Verbraucher, kurze/geschirmte USB-Kabel,
   in den Einstellungen Anschluss und Kamera als „usb-…“ (by-id) wählen. Ein laufender Auftrag wird bei einem Abbruch
   sicher beendet – Werkstück liegen lassen, Position prüfen und neu starten.
+- **„Dashboard: verbinde neu …“** – die Seite verbindet sich nach WLAN-Aussetzern, Ruhezustand des iPads oder einem
+  Neustart des Programms selbst wieder; Neuladen ist nicht nötig. Bleibt die Anzeige dauerhaft, läuft das Programm auf dem
+  Pi nicht (`systemctl status laser-dashboard`) oder der Pi ist nicht im Netz.
 - **„Kein USB-Seriell-Gerät gefunden“** – Steuerkabel prüfen, `ls /dev/ttyUSB* /dev/ttyACM*`. Nach der Installation einmal neu anmelden bzw. den Pi neu starten (Gruppe `dialout`).
 - **Verbindung klappt, aber keine Antwort** – andere Baudrate probieren (Einstellungen → Laser – Verbindung).
 - **„Keine Kamera gefunden“** – `v4l2-ctl --list-devices` prüfen und in den Einstellungen die Kamera fest auswählen. Bei ruckeligem Bild Auflösung (z. B. 1280×720) oder „Auflösung Draufsicht“ verringern.
