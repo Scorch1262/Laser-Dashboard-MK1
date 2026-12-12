@@ -4,6 +4,9 @@
 Start:  python3 tools/grbl_simulator.py
 Danach in den Einstellungen als seriellen Anschluss den ausgegebenen Pfad (z. B. /tmp/grbl-sim) eintragen.
 Der Simulator bestätigt jede Zeile mit 'ok', meldet Status und verfolgt die Kopfposition.
+
+Störungen nachstellen (zum Testen der Wiederherstellung):
+  GRBL_SIM_DROP_OK=500   jede 500. 'ok'-Antwort geht verloren
 """
 
 import os
@@ -35,8 +38,11 @@ def main():
     hold = False
     buf = b""
     lines = 0
+    drop_every = int(os.environ.get("GRBL_SIM_DROP_OK", "0") or 0)
 
     def out(s):
+        if s == "ok" and drop_every and lines % drop_every == 0:
+            return  # Störung: Antwort geht verloren
         os.write(master, (s + "\r\n").encode())
 
     out("Grbl 1.1h ['$' for help]")

@@ -43,6 +43,16 @@ if systemctl is-active --quiet ModemManager 2>/dev/null; then
   systemctl disable --now ModemManager >/dev/null 2>&1 || true
 fi
 
+say "USB-Energiesparmodus abschalten (verhindert Aussetzer von Laser-Steuerung und Kamera) …"
+REBOOT_HINT=0
+echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null || true
+CMDLINE=/boot/firmware/cmdline.txt; [[ -f "$CMDLINE" ]] || CMDLINE=/boot/cmdline.txt
+if [[ -f "$CMDLINE" ]] && ! grep -q "usbcore.autosuspend=-1" "$CMDLINE"; then
+  cp "$CMDLINE" "${CMDLINE}.vor-laser-dashboard"
+  sed -i '1 s/$/ usbcore.autosuspend=-1/' "$CMDLINE"
+  REBOOT_HINT=1
+fi
+
 say "Benutzer ${RUN_USER} in die Gruppen dialout (Seriell) und video (Kamera) aufnehmen …"
 usermod -aG dialout,video "$RUN_USER" || true
 
@@ -90,5 +100,12 @@ else
 fi
 echo "Status:    systemctl status ${SERVICE}"
 echo "Protokoll: journalctl -u ${SERVICE} -f"
+if command -v vcgencmd >/dev/null 2>&1; then
+  T="$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)"
+  if [[ -n "$T" && "$T" != "0x0" ]]; then
+    warn "Der Pi meldet Unterspannung/Drosselung ($T) – Ursache Nr. 1 für USB-Abbrüche. Original-Netzteil verwenden!"
+  fi
+fi
+[[ "$REBOOT_HINT" == "1" ]] && warn "Bitte den Pi einmal neu starten (sudo reboot), damit die USB-Einstellung dauerhaft gilt."
 echo "Gefundene Kameras:";  ls /dev/v4l/by-id/ 2>/dev/null | sed 's/^/   /' || echo "   keine"
 echo "Gefundene Steuerungen:"; ls /dev/serial/by-id/ 2>/dev/null | sed 's/^/   /' || echo "   keine"

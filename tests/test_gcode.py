@@ -48,12 +48,28 @@ def test_out_of_bounds():
 
 
 def test_profiles_valid():
-    for p in Profiles().all():
+    ps = Profiles().all()
+    ids = [p["id"] for p in ps]
+    assert len(ids) == len(set(ids))
+    for p in ps:
         assert 0 < p["power"] <= 100 and p["speed"] > 0 and p["passes"] >= 1
+    assert sum(1 for p in ps if p["kategorie"] == "3D-Druck (PLA)") >= 10
+
+
+def test_job_builder_process():
+    from laser_dashboard.jobs import JobBuilder
+    b = JobBuilder()
+    cfg = Config().get()
+    plist = Profiles().all()
+    lines, stats = b.build(_ws(), cfg, plist, 1000, "A")
+    lines2, _ = b.build(_ws(), cfg, plist, 1000, "B")  # aus dem Zwischenspeicher
+    assert len(lines) == len(lines2) and lines2[0].startswith("; B")
+    b.shutdown()
 
 
 if __name__ == "__main__":
     test_build_job()
     test_out_of_bounds()
     test_profiles_valid()
+    test_job_builder_process()
     print("Alle Tests bestanden")

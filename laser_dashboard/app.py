@@ -15,6 +15,8 @@ from .camera import Camera, list_video_devices
 from .config import (UPLOAD_DIR, Config, Profiles, delete_project, design_to_machine, list_projects,
                      load_project, load_workspace, machine_to_design, save_project, save_workspace)
 from .grbl import GrblController, list_serial_ports
+from .jobs import JobBuilder
+from .sysinfo import SysMonitor
 from .updater import Updater
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
@@ -25,7 +27,10 @@ CFG = Config()
 PROFILES = Profiles()
 LASER = GrblController(CFG.get)
 CAMERA = Camera(CFG.get)
-LAST_GCODE = {"name": "", "lines": [], "stats": {}}
+BUILDER = JobBuilder()
+SYSMON = SysMonitor(LASER.log)
+CAMERA.log = LASER.log
+PREP = {"active": False, "name": "", "since": 0, "error": "", "cancel": False}
 
 
 class ApiError(Exception):
@@ -78,7 +83,9 @@ def api_state():
     return jsonify({"version": __version__, "laser": li, "camera": CAMERA.info(),
                     "calibrated": bool(cfg["camera"]["calibration"].get("valid")),
                     "console_seq": LASER.console_seq, "time": time.time(),
-                    "update_available": UPDATER.is_available(), "update_latest": UPDATER.latest})
+                    "update_available": UPDATER.is_available(), "update_latest": UPDATER.latest,
+                    "prep": {k: PREP[k] for k in ("active", "name", "since", "error")},
+                    "system": SYSMON.info()})
 
 
 @app.route("/api/config", methods=["GET", "POST"])
@@ -106,6 +113,7 @@ def restart_program(delay=0.8):
     try:
         LASER.disconnect()
         CAMERA.stop()
+        BUILDER.shutdown()
     finally:
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
@@ -188,7 +196,10 @@ def api_action():
     elif a == "resume":
         LASER.resume()
     elif a == "stop":
-        LASER.stop()
+        if PREP["active"]:
+            PREP["cancel"] = True
+        if LASER.connected:
+            LASER.stop()
     elif a == "home":
         LASER.send("$H")
     elif a == "unlock":
@@ -251,30 +262,52 @@ def _ws_from_request():
     return ws, (b.get("name") or "Auftrag")
 
 
+def _build(ws, name):
+    """G-Code im Arbeitsprozess berechnen (blockiert den Webserver nicht)."""
+    return BUILDER.build(ws, CFG.get(), PROFILES.all(), LASER.s_max(), name)
+
+
 @app.route("/api/job/estimate", methods=["POST"])
 def api_estimate():
     ws, name = _ws_from_request()
-    lines, stats = gcode.build_job(ws, CFG.get(), PROFILES, LASER.s_max(), name)
-    LAST_GCODE.update(name=name, lines=lines, stats=stats)
+    _, stats = _build(ws, name)
     return ok(stats=stats)
+
+
+def _prepare_and_start(ws, name):
+    try:
+        lines, stats = _build(ws, name)
+        if PREP["cancel"]:
+            LASER.log("sys", f"Auftrag {name} vor dem Start abgebrochen")
+            return
+        LASER.start_job([ln for ln in lines if not ln.startswith(";")], name, stats["estimate_s"])
+    except Exception as e:  # noqa: BLE001
+        PREP["error"] = str(e)
+        LASER.log("err", f"Auftrag {name} konnte nicht gestartet werden: {e}")
+    finally:
+        PREP["active"] = False
 
 
 @app.route("/api/job/start", methods=["POST"])
 def api_job_start():
     ws, name = _ws_from_request()
-    lines, stats = gcode.build_job(ws, CFG.get(), PROFILES, LASER.s_max(), name)
-    LAST_GCODE.update(name=name, lines=lines, stats=stats)
+    if PREP["active"]:
+        raise ApiError("Ein Auftrag wird bereits vorbereitet")
+    LASER.require()
+    if LASER.busy():
+        raise ApiError("Es läuft bereits ein Auftrag")
     if LASER.settings.get("$32") == "0":
         raise ApiError("Laser-Modus ist aus ($32=0). Bitte in den Einstellungen aktivieren – sonst brennt "
                        "der Laser bei Stillstand weiter.")
-    LASER.start_job([ln for ln in lines if not ln.startswith(";")], name, stats["estimate_s"])
-    return ok(stats=stats)
+    PREP.update(active=True, name=name, since=time.time(), error="", cancel=False)
+    threading.Thread(target=_prepare_and_start, args=(ws, name), daemon=True, name="job-prep").start()
+    return ok(preparing=True)
 
 
 @app.route("/api/job/gcode", methods=["POST"])
 def api_job_gcode():
     ws, name = _ws_from_request()
-    lines, stats = gcode.build_job(ws, CFG.get(), PROFILES, LASER.s_max(), name)
+    lines, stats = _build(ws, name)
     data = ("\n".join(lines) + "\n").encode()
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "auftrag"
     return send_file(io.BytesIO(data), mimetype="text/plain", as_attachment=True, download_name=f"{safe}.gcode")
@@ -467,23 +500,13 @@ def api_calibration_marks():
 
 
 # ---------------------------------------------------------------- Start
-def autoconnect():
-    cfg = CFG.get()
-    if not cfg["laser"].get("auto_connect"):
-        return
-    for _ in range(3):
-        try:
-            LASER.connect()
-            return
-        except Exception as e:  # noqa: BLE001
-            LASER.log("sys", f"Automatisches Verbinden fehlgeschlagen: {e}")
-            time.sleep(3)
-
-
 def main():
     cfg = CFG.get()
+    LASER.log("sys", f"{APP_NAME} v{__version__} gestartet")
     CAMERA.start()
-    threading.Thread(target=autoconnect, daemon=True).start()
+    LASER.start_watchdog()   # verbindet automatisch und stellt verlorene Verbindungen wieder her
+    BUILDER.warmup()
+    SYSMON.start()
     threading.Thread(target=UPDATER.auto_check_loop, daemon=True).start()
     host, port = cfg["web"]["host"], int(cfg["web"]["port"])
     print(f"{APP_NAME} v{__version__} läuft auf http://{host}:{port}", flush=True)

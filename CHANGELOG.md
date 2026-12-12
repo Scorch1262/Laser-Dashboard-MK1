@@ -1,5 +1,18 @@
 # Änderungen
 
+## v1.2.0 – 2026-12-12
+- Neue Profilgruppe „3D-Druck (PLA)“: 15 Profile für PLA in Schwarz, Dunkelgrau, Braun/Holz, Rot, Orange, Gelb, Grün, Grau/Silber, Blau, Weiß, Natur/Transparent, Silk, Nachleuchtend, zweifarbig (Deckschicht abtragen) und Schnitt dünner schwarzer Teile
+- Laser-Verbindung: automatisches Neuverbinden nach Abbruch (USB-Aussetzer, Kabel, Neustart der Steuerung), Erkennung einer nicht mehr antwortenden Steuerung, Wechsel des Anschlusses (ttyUSB0 → ttyUSB1) wird erkannt
+- Laser: verlorene „ok“-Antworten werden erkannt, der Auftrag läuft weiter statt hängen zu bleiben
+- Laser: Hintergrund-Abläufe können nicht mehr durch einzelne Fehler stehen bleiben, Schreib-Timeouts werden wiederholt
+- Laser: Puffergröße wird aus der Steuerung gelesen
+- Kamera: Überwachung erkennt hängende oder abgezogene Kamera und verbindet automatisch neu, auch wenn sie eine andere Gerätenummer bekommt
+- Kamera-Livebild im Browser stellt sich nach Aussetzern selbst wieder her und pausiert in Hintergrund-Tabs (verhindert blockierte Verbindungen bei mehreren offenen Tabs)
+- Kein Einfrieren mehr beim Start großer Aufträge: G-Code wird in einem eigenen Prozess berechnet, Start läuft im Hintergrund („Wird vorbereitet …“), Ergebnis von „Zeit schätzen“ wird beim Start wiederverwendet
+- Alle Anfragen der Webseite haben ein Zeitlimit; Anzeige „verbinde neu …“ für Laser und Kamera
+- Warnung bei Unterspannung/Drosselung des Raspberry Pi, Anzeige von Temperatur und Last
+- install.sh schaltet den USB-Energiesparmodus ab (Neustart des Pi empfohlen)
+
 ## v1.1.0 – 2026-11-28
 - Software-Update direkt über die Webseite (Einstellungen → Software-Update) aus dem GitHub-Repo
 - Automatische Suche nach Updates alle 6 Stunden, Hinweis „Update“ in der Kopfzeile

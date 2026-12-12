@@ -9,11 +9,19 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const r2 = v => Math.round(v * 100) / 100;
 const DEF = { operation: "gravur", power: 50, power_min: 0, speed: 2000, passes: 1, lines_per_mm: 10, dither: "schwellwert", air: false };
 
-async function api(url, data, method) {
+let calcBusy = false;
+async function api(url, data, method, timeoutMs) {
   const o = { method: method || (data !== undefined ? "POST" : "GET"), headers: {} };
   if (data instanceof FormData) o.body = data;
   else if (data !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(data); }
-  const r = await fetch(url, o);
+  // Zeitlimit, damit eine hängende Anfrage die Seite nie dauerhaft blockiert
+  const ctl = new AbortController();
+  const tm = setTimeout(() => ctl.abort(), timeoutMs || 30000);
+  o.signal = ctl.signal;
+  let r;
+  try { r = await fetch(url, o); }
+  catch (e) { throw new Error(e.name === "AbortError" ? "Zeitüberschreitung – Server antwortet nicht" : "Server nicht erreichbar"); }
+  finally { clearTimeout(tm); }
   let j = null;
   try { j = await r.json(); } catch (e) { /* kein JSON */ }
   if (!r.ok || (j && j.ok === false)) throw new Error((j && j.error) || ("HTTP " + r.status));
@@ -147,17 +155,28 @@ function drawGrid() {
   svg.innerHTML = s;
 }
 
-function updateCam() {
-  const show = S.tab === "work" && S.camMode !== "off";
+function updateCam(force) {
+  // Kein Stream in versteckten Tabs: Browser erlauben nur ~6 Verbindungen je Server –
+  // mehrere offene Tabs mit Live-Bild würden sonst alle Anfragen blockieren.
+  const show = S.tab === "work" && S.camMode !== "off" && !document.hidden;
   camImg.classList.toggle("hidden", !show);
   let want = "";
   if (show && S.camMode === "live") want = "/camera/birdview.mjpg";
   if (show && S.camMode === "still") want = camImg.dataset.still || ("/camera/birdview.jpg?t=" + Date.now());
+  if (force && want && S.camMode === "live") want += "?r=" + Date.now();
   if (camImg.dataset.src !== want) {
     camImg.dataset.src = want;
     if (want) camImg.src = want; else camImg.removeAttribute("src");
   }
 }
+// Live-Bild selbst wiederherstellen (Netzwerk-Aussetzer, Server-Neustart, Tab im Hintergrund)
+let camRetry = null;
+camImg.addEventListener("error", () => {
+  if (!camImg.dataset.src) return;
+  clearTimeout(camRetry);
+  camRetry = setTimeout(() => updateCam(true), 2000);
+});
+document.addEventListener("visibilitychange", () => updateCam(!document.hidden));
 $("#cam-mode").onchange = e => { S.camMode = e.target.value; camImg.dataset.still = ""; localStorage.setItem("camMode", S.camMode); updateCam(); };
 $("#cam-refresh").onclick = () => { camImg.dataset.still = "/camera/birdview.jpg?t=" + Date.now(); if (S.camMode === "still") updateCam(); };
 $("#cam-opacity").oninput = e => { camImg.style.opacity = e.target.value; };
@@ -533,11 +552,11 @@ function estimateText(st) {
           (a[k] ||= { n: 0, t: 0, profile: e.profile, operation: e.operation }).n++; a[k].t += e.time_s; return a;
         }, {})).map(g => `• ${g.n}× ${g.profile} (${g.operation}) ~${fmtTime(g.t)}`)).join("<br>");
 }
-$("#btn-estimate").onclick = () => act(async () => {
+$("#btn-estimate").onclick = e => act(() => withCalc(e.currentTarget, async () => {
   $("#estimate-out").textContent = "Berechne …";
-  const j = await api("/api/job/estimate", wsPayload("Auftrag"));
+  const j = await api("/api/job/estimate", wsPayload("Auftrag"), undefined, 900000);
   $("#estimate-out").innerHTML = estimateText(j.stats);
-});
+}));
 $("#btn-frame").onclick = () => act(async () => { await api("/api/job/frame", wsPayload("Rahmen")); toast("Rahmen wird abgefahren"); });
 $("#btn-gcode-dl").onclick = () => act(async () => {
   const r = await fetch("/api/job/gcode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(wsPayload("Auftrag")) });
@@ -552,14 +571,22 @@ $("#gcode-file").onchange = e => {
     const j = await api("/api/job/upload_gcode", fd); toast(`Gestartet (${j.lines} Zeilen)`);
   }));
 };
-$("#btn-start").onclick = () => act(async () => {
-  const j = await api("/api/job/estimate", wsPayload("Auftrag"));
+async function withCalc(btn, fn) {
+  if (calcBusy) { toast("Berechnung läuft bereits …", "warn"); return; }
+  calcBusy = true;
+  const old = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = "⏳ Berechne G-Code …";
+  try { return await fn(); }
+  finally { calcBusy = false; btn.innerHTML = old; btn.disabled = false; }
+}
+$("#btn-start").onclick = e => act(() => withCalc(e.currentTarget, async () => {
+  const j = await api("/api/job/estimate", wsPayload("Auftrag"), undefined, 900000);
   $("#estimate-out").innerHTML = estimateText(j.stats);
   safetyDialog("Lasern starten", j.stats, () => act(async () => {
     const name = $("#job-name").value || "Auftrag";
-    await api("/api/job/start", wsPayload(name)); toast("Auftrag gestartet");
+    await api("/api/job/start", wsPayload(name)); toast("Auftrag wird gestartet");
   }));
-});
+}));
 function safetyDialog(title, stats, onStart) {
   const checks = ["Schutzhaube/Schutzbrille: niemand schaut ungeschützt in den Laser",
     "Material liegt flach, ist fixiert und der Fokus ist eingestellt",
@@ -592,11 +619,20 @@ async function poll() {
     const prevJob = S.state && S.state.laser.job;
     S.state = st;
     const L = st.laser, s = L.status, j = L.job;
-    pill("#pill-conn", L.connected ? "Laser verbunden" : "Laser getrennt", L.connected ? "ok" : "bad");
+    if (S.serverDown) { S.serverDown = false; updateCam(true); toast("Verbindung zum Dashboard wiederhergestellt"); }
+    pill("#pill-conn", L.connected ? "Laser verbunden" : L.reconnecting ? "Laser: verbinde neu …" : "Laser getrennt",
+      L.connected ? "ok" : L.reconnecting ? "warn" : "bad");
+    const sy = st.system || {};
+    $("#pill-power").classList.toggle("hidden", !sy.text);
+    pill("#pill-power", "⚡ " + (sy.text || ""), sy.undervoltage_now || sy.throttled_now ? "bad" : "warn");
+    $("#pill-power").classList.toggle("hidden", !sy.text);
+    $("#m-pi").textContent = sy.pi ? `${sy.temp_c ?? "–"} °C · Last ${sy.load ?? "–"}` : (sy.load != null ? `Last ${sy.load}` : "–");
     const base = s.state.split(":")[0];
     pill("#pill-state", s.state_text, base === "Idle" ? "ok" : base === "Alarm" || base === "Keine Antwort" ? "bad" : L.connected ? "warn" : "");
     $("#pill-pos").textContent = `X ${s.wpos[0].toFixed(1)}  Y ${s.wpos[1].toFixed(1)}`;
-    pill("#pill-cam", st.camera.live ? "Kamera" : "Keine Kamera", st.camera.live ? (st.calibrated ? "ok" : "warn") : "bad");
+    pill("#pill-cam", st.camera.live ? "Kamera" : "Kamera: verbinde neu …", st.camera.live ? (st.calibrated ? "ok" : "warn") : "bad");
+    if (st.camera.live && S.camWasDown && S.camMode === "live") updateCam(true);
+    S.camWasDown = !st.camera.live;
     $("#pill-update").classList.toggle("hidden", !st.update_available);
     $("#pill-update").textContent = "Update v" + (st.update_latest || "");
     $("#btn-connect").textContent = L.connected ? "Trennen" : "Verbinden";
@@ -612,24 +648,33 @@ async function poll() {
     $("#calib-hint").classList.toggle("hidden", st.calibrated);
     // Auftrag
     const labels = { "keiner": "Kein Auftrag", "läuft": "Läuft", "pausiert": "Pausiert", "fertig": "Fertig", "gestoppt": "Gestoppt", "abgebrochen": "Abgebrochen" };
-    $("#job-state").textContent = (labels[j.state] || j.state) + (j.name ? " · " + j.name : "");
-    $("#job-state").style.color = j.state === "fertig" ? "var(--green)" : j.active ? "var(--amber)" : j.state === "keiner" ? "var(--muted)" : "var(--red)";
+    const prep = st.prep || {};
+    if (prep.active) {
+      $("#job-state").textContent = "Wird vorbereitet · " + prep.name;
+      $("#job-state").style.color = "var(--amber)";
+    } else {
+      $("#job-state").textContent = (labels[j.state] || j.state) + (j.name ? " · " + j.name : "");
+      $("#job-state").style.color = j.state === "fertig" ? "var(--green)" : j.active ? "var(--amber)" : j.state === "keiner" ? "var(--muted)" : "var(--red)";
+    }
+    if (S.prepWas && !prep.active && prep.error) toast("Auftrag nicht gestartet: " + prep.error, "err");
+    S.prepWas = prep.active;
     $("#job-bar").style.width = j.progress + "%";
     $("#job-pct").textContent = j.total ? j.progress.toFixed(1) + " %" : "";
     $("#job-elapsed").textContent = j.start ? fmtTime(j.elapsed_s) : "–";
     $("#job-remaining").textContent = j.active ? fmtTime(j.remaining_s) : "–";
     $("#job-errors").textContent = j.error_count ? `${j.error_count} Fehlermeldung(en): ${j.errors.slice(-2).join(" | ")}` : (j.state !== "fertig" && j.message && !j.active ? j.message : "");
-    $("#btn-start").disabled = !L.connected || j.active;
+    if (!calcBusy) $("#btn-start").disabled = !L.connected || j.active || prep.active;
     $("#btn-frame").disabled = !L.connected || j.active;
     $("#btn-pause").disabled = !j.active || j.paused;
     $("#btn-resume").disabled = !(j.active && j.paused) && base !== "Hold";
-    $("#btn-stop").disabled = !L.connected;
+    $("#btn-stop").disabled = !L.connected && !prep.active;
     if (prevJob && prevJob.active && !j.active) toast(`Auftrag ${labels[j.state] || j.state}: ${j.message}`, j.state === "fertig" ? "" : "warn");
     updateHead();
   } catch (e) {
-    pill("#pill-conn", "Server nicht erreichbar", "bad");
+    pill("#pill-conn", "Dashboard nicht erreichbar", "bad");
+    S.serverDown = true;
   }
-  setTimeout(poll, 600);
+  setTimeout(poll, S.serverDown ? 2000 : 600);
 }
 
 // ===================================================================== Konsole
@@ -887,9 +932,9 @@ const SETTINGS = [
     ["web.port", "Port", "number", "Diese Webseite ist unter http://<IP-des-Pi>:<Port> erreichbar. Änderung wird nach Neustart aktiv."],
     ["web.host", "Adresse", "text", "0.0.0.0 = im ganzen Netzwerk erreichbar, 127.0.0.1 = nur lokal"]] },
   { t: "Laser – Verbindung", f: [
-    ["laser.serial_port", "Serieller Anschluss (Steuerung)", "serial", "„Automatisch“ nimmt das erste USB-Seriell-Gerät."],
+    ["laser.serial_port", "Serieller Anschluss (Steuerung)", "serial", "Empfohlen: den Eintrag mit „usb-…“ (by-id) wählen – der bleibt gleich, auch wenn sich ttyUSB0/1 nach einem USB-Aussetzer ändert. Fehlt der Anschluss, wird automatisch gesucht."],
+    ["laser.auto_connect", "Automatisch verbinden und bei Abbruch neu verbinden", "check"],
     ["laser.baudrate", "Baudrate", ["9600", "57600", "115200", "230400", "250000", "460800", "921600"]],
-    ["laser.auto_connect", "Beim Programmstart automatisch verbinden", "check"],
     ["laser.status_interval_ms", "Statusabfrage alle … ms", "number"]] },
   { t: "Laser – Arbeitsbereich", f: [
     ["laser.work_w_mm", "Breite X mm", "number"], ["laser.work_h_mm", "Höhe Y mm", "number"],
@@ -911,7 +956,7 @@ const SETTINGS = [
     ["update.branch", "Branch", "text"],
     ["update.auto_check", "Automatisch nach Updates suchen (alle 6 h)", "check"]] },
   { t: "BirdView-Kamera", f: [
-    ["camera.device", "Kamera", "video"],
+    ["camera.device", "Kamera", "video", "Empfohlen: Eintrag mit „usb-…“ (by-id). Fehlt die Kamera, wird automatisch gesucht und neu verbunden."],
     ["camera.width", "Breite px", "number"], ["camera.height", "Höhe px", "number"], ["camera.fps", "Bilder pro Sekunde", "number"],
     ["camera.birdview_px_per_mm", "Auflösung Draufsicht px/mm", "number", "Höher = schärfer, aber mehr Rechenlast für den Pi (3–8)."],
     ["camera.jpeg_quality", "JPEG-Qualität", "number"]] },

@@ -6,7 +6,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 
 ![Oberfläche](docs/screenshot.png)
 
-**Version:** 1.1.0
+**Version:** 1.2.0
 
 ## Funktionen
 
@@ -14,7 +14,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 - **Texte, Bilder und Formen** direkt auf dem Kamerabild positionieren, skalieren und drehen (Maus oder Touch)
 - **Vorschau exakt wie gelasert** – der Server rendert jedes Element genau so, wie es später graviert wird
 - **Gravur** (Schwellwert, Dithering für Fotos, Graustufen) und **Schnitt** (automatische Konturerkennung)
-- **39 fertige Materialprofile** für 5-W-Diodenlaser: Holz, Sperrholz, MDF, Papier, Karton, Leder, Filz, Kork, Schiefer, Fliese, Glas, eloxiertes Alu, Edelstahl mit Markierspray, schwarzes Acryl, Lebensmittel …
+- **54 fertige Materialprofile** für 5-W-Diodenlaser: **PLA aus dem 3D-Drucker in allen gängigen Farben**, Holz, Sperrholz, MDF, Papier, Karton, Leder, Filz, Kork, Schiefer, Fliese, Glas, eloxiertes Alu, Edelstahl mit Markierspray, schwarzes Acryl, Lebensmittel …
 - **Eigene Profile** anlegen, Vorlagen kopieren und anpassen, exportieren/importieren
 - **Material-Testraster** (Leistung × Geschwindigkeit) zum Ermitteln der besten Werte
 - Jedes Element kann ein eigenes Profil oder eigene Werte haben (z. B. Text gravieren, Umriss ausschneiden)
@@ -22,7 +22,7 @@ Bedienung komplett über den Browser – PC, Tablet oder iPhone im selben Netzwe
 - **Aufträge:** Zeitschätzung, Start, Pause, Weiter, Not-Stopp, Fortschritt mit Restzeit, G-Code speichern/laden
 - Projekte speichern und laden, Konsole für GRBL-Befehle
 - Alle Einstellungen über die Webseite (Port, Anschluss, Arbeitsbereich, Kamera, Luftunterstützung …)
-- Autostart per systemd
+- Autostart per systemd, **automatisches Neuverbinden** von Laser und Kamera nach Aussetzern
 - **Software-Update per Klick** direkt aus diesem GitHub-Repo, mit automatischer Sicherung und Wiederherstellung
 
 ## Installation auf dem Raspberry Pi
@@ -31,12 +31,12 @@ Voraussetzung: frisch installiertes **Raspberry Pi OS** (Bookworm oder neuer, Li
 
 1. ZIP auf den Pi kopieren (vom PC aus, `<benutzer>` und `<IP-des-Pi>` ersetzen):
    ```bash
-   scp Laser-Dashboard-MK1-v1.1.0.zip <benutzer>@<IP-des-Pi>:~
+   scp Laser-Dashboard-MK1-v1.2.0.zip <benutzer>@<IP-des-Pi>:~
    ```
 2. Auf dem Pi anmelden und entpacken:
    ```bash
    ssh <benutzer>@<IP-des-Pi>
-   unzip Laser-Dashboard-MK1-v1.1.0.zip
+   unzip Laser-Dashboard-MK1-v1.2.0.zip
    cd Laser-Dashboard-MK1
    ```
 3. Installieren:
@@ -94,6 +94,19 @@ Holz, Leder usw. schwanken stark – deshalb:
 
 Eigene Profile liegen in `data/profile_eigene.json` und bleiben bei Updates erhalten.
 
+### PLA aus dem 3D-Drucker
+
+Wie gut sich PLA gravieren lässt, hängt vor allem von der **Farbe** ab: Der blaue Laser (455 nm) wird von dunklen
+und warmen Farben aufgenommen und von hellen und blauen zurückgeworfen.
+
+| Gut | Mittel | Schwierig |
+|---|---|---|
+| Schwarz, Dunkelgrau, Braun/Holz-PLA, Rot, Orange | Gelb, Grün, Grau/Silber, Silk, Nachleuchtend | Blau, Weiß, Natur/Transparent |
+
+Tipps: PLA schmilzt früh – lieber schneller und schwächer anfangen. Für helle Teile entweder zweifarbig drucken
+(dunkle Deckschicht, Profil „PLA zweifarbig“) oder die Oberfläche vorher mit Markierfarbe beschichten.
+Die Werte sind Richtwerte, Filamente unterscheiden sich je nach Hersteller – das Testraster hilft beim Feinjustieren.
+
 **Nicht lasern:** PVC, Vinyl, Kunstleder, Polycarbonat, ABS-Folien und alles Chlorhaltige (giftige, ätzende Gase).
 Klares Glas und transparentes Acryl lassen sich mit blauem Diodenlaser nicht direkt bearbeiten.
 
@@ -119,6 +132,8 @@ Laser-Dashboard-MK1/
 │   ├── gcode.py                 G-Code (Gravur, Schnitt, Rahmen, Kalibriermarken, Testraster)
 │   ├── config.py                Einstellungen, Profile, Projekte
 │   ├── updater.py               Software-Update aus dem GitHub-Repo
+│   ├── jobs.py                  G-Code-Berechnung im eigenen Prozess
+│   ├── sysinfo.py               Pi-Zustand (Unterspannung, Temperatur)
 │   ├── profiles_builtin.json    Mitgelieferte Materialprofile
 │   ├── templates/index.html
 │   └── static/ (style.css, app.js, favicon.svg)
@@ -145,6 +160,11 @@ Alle Einstellungen stehen menschenlesbar in `data/config.json`.
 
 ## Fehlerbehebung
 
+- **Verbindung zu Laser oder Kamera bricht ab** – das Dashboard verbindet automatisch neu (Anzeige „verbinde neu …“).
+  Häufigste Ursache ist **Unterspannung** des Pi: Erscheint oben **⚡ Unterspannung**, ein Original-Netzteil verwenden.
+  Weitere Hilfen: Laser und Pi nicht an derselben Steckdosenleiste wie starke Verbraucher, kurze/geschirmte USB-Kabel,
+  in den Einstellungen Anschluss und Kamera als „usb-…“ (by-id) wählen. Ein laufender Auftrag wird bei einem Abbruch
+  sicher beendet – Werkstück liegen lassen, Position prüfen und neu starten.
 - **„Kein USB-Seriell-Gerät gefunden“** – Steuerkabel prüfen, `ls /dev/ttyUSB* /dev/ttyACM*`. Nach der Installation einmal neu anmelden bzw. den Pi neu starten (Gruppe `dialout`).
 - **Verbindung klappt, aber keine Antwort** – andere Baudrate probieren (Einstellungen → Laser – Verbindung).
 - **„Keine Kamera gefunden“** – `v4l2-ctl --list-devices` prüfen und in den Einstellungen die Kamera fest auswählen. Bei ruckeligem Bild Auflösung (z. B. 1280×720) oder „Auflösung Draufsicht“ verringern.
